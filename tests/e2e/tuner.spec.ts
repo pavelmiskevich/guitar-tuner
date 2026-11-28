@@ -201,6 +201,18 @@ test.describe('тюнер', () => {
     await expect(page.getByTestId('tuner-note')).toHaveText('D', { timeout: 8_000 });
   });
 
+  test('нота не сдвигается, пока звучит эталон', async ({ page }) => {
+    const note = page.getByTestId('tuner-note-button');
+    // offset* не зависят от transform, так что пульсация кнопки их не меняет.
+    const box = () =>
+      note.evaluate((el: HTMLElement) => [el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight]);
+    const before = await box();
+
+    await note.click();
+    await expect(note).toHaveClass(/tuner-note-playing/);
+    expect(await box()).toEqual(before);
+  });
+
   /** Настроить 6-ю струну и дождаться тишины: чип отмечен, показания от прошлого звука остались. */
   async function tuneSixthStringThenSilence(page: import('@playwright/test').Page) {
     await startMic(page);
