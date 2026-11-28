@@ -536,6 +536,7 @@ button {
 
 /* Интерактивная нота в тюнере */
 .tuner-note-interactive {
+  position: relative;
   user-select: none;
   -webkit-user-select: none;
   cursor: pointer;
@@ -562,7 +563,18 @@ button {
 .tuner-note-playing {
   animation: pulseNoteGlow 1.2s ease-in-out;
   background: color-mix(in srgb, var(--brand) 18%, transparent) !important;
-  border: 1px solid var(--brand) !important;
+}
+
+/* Рамка звучащего эталона — поверх кнопки, а не border: у кнопки его нет, и на
+   время звучания она становилась на 2px больше, сдвигая ноту. Не outline:
+   он занят видимым фокусом. */
+.tuner-note-playing::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--brand);
+  border-radius: inherit;
+  pointer-events: none;
 }
 
 
