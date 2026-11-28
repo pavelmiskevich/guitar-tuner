@@ -17,6 +17,8 @@ import type { SoundingState } from './StringChips';
 import { DonateCard } from '../donate/DonateCard';
 import { LiveRegion } from '../../ui/LiveRegion';
 import { useThrottledAnnouncement } from '../../ui/useThrottledAnnouncement';
+import { useLatest } from '../../ui/useLatest';
+import { useTimeouts } from '../../ui/useTimeouts';
 import { tunerAnnouncement } from '../../domain/announcements';
 import './tuner.css';
 import {
@@ -88,7 +90,7 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
   const shownLevelDbRef = useRef(-100);
 
   // Хранилище актуальных настроек для обработчика аудиопотока
-  const latestConfigRef = useRef({
+  const latestConfigRef = useLatest({
     tuning,
     a4,
     inTuneThreshold,
@@ -96,17 +98,6 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
     autoAdvance,
     onSelectString
   });
-
-  useEffect(() => {
-    latestConfigRef.current = {
-      tuning,
-      a4,
-      inTuneThreshold,
-      lockedStringIndex,
-      autoAdvance,
-      onSelectString
-    };
-  }, [tuning, a4, inTuneThreshold, lockedStringIndex, autoAdvance, onSelectString]);
 
   // Смена строя или эталона A4 меняет целевые ноты: прежние отметки «настроено»,
   // последняя услышанная струна и её частоты относятся к старым целям и только
@@ -245,16 +236,10 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       if (stableTimerRef.current) clearTimeout(stableTimerRef.current);
       if (soundDecayTimerRef.current) clearTimeout(soundDecayTimerRef.current);
     };
-  }, [findBestString]);
+  }, [findBestString, latestConfigRef]);
 
   const [isPlayingSample, setIsPlayingSample] = useState(false);
-  const sampleTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (sampleTimerRef.current) clearTimeout(sampleTimerRef.current);
-    };
-  }, []);
+  const timeouts = useTimeouts();
 
   // Микрофон выключили — здесь, с другого экрана или из шапки — или поток
   // оборвался: последние показания больше не относятся к звуку, гасим их.
@@ -271,9 +256,8 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
     const f = midiToFrequency(str.open.midi, a4);
     playGuitarString(f, 2.8);
     setIsPlayingSample(true);
-    if (sampleTimerRef.current) clearTimeout(sampleTimerRef.current);
-    sampleTimerRef.current = window.setTimeout(() => setIsPlayingSample(false), 1200);
-  }, [a4]);
+    timeouts.set(() => setIsPlayingSample(false), 1200, 'sample');
+  }, [a4, timeouts]);
 
   const handleChipClick = useCallback((idx: number) => {
     onSelectString(lockedStringIndex === idx ? null : idx);
@@ -294,8 +278,7 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       const f = midiToFrequency(currentDisplayNote.midi, a4);
       playGuitarString(f, 2.8);
       setIsPlayingSample(true);
-      if (sampleTimerRef.current) clearTimeout(sampleTimerRef.current);
-      sampleTimerRef.current = window.setTimeout(() => setIsPlayingSample(false), 1200);
+      timeouts.set(() => setIsPlayingSample(false), 1200, 'sample');
     }
   };
 

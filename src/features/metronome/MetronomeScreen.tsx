@@ -22,6 +22,8 @@ import type { AccentLevel, BeatClock, Meter } from '../../domain/metronome';
 import { STORAGE_KEYS, readEnumSetting, readNumberSetting, writeSetting } from '../../domain/storage';
 import { startSchedulerTicker } from './schedulerTicker';
 import { useScreenWakeLock } from './useScreenWakeLock';
+import { useLatest } from '../../ui/useLatest';
+import { useTimeouts } from '../../ui/useTimeouts';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import './metronome.css';
 
@@ -113,7 +115,7 @@ export const MetronomeScreen: React.FC = () => {
   /** Общий узел громкости текущего запуска: всё, что играет экран, идёт через него. */
   const outputRef = useRef<GainNode | null>(null);
   const clockRef = useRef<BeatClock>(createBeatClock(0));
-  const uiTimeoutsRef = useRef<Set<number>>(new Set());
+  const uiTimeouts = useTimeouts();
 
   useEffect(() => {
     writeSetting(STORAGE_KEYS.metronomeBpm, String(bpm));
@@ -127,11 +129,7 @@ export const MetronomeScreen: React.FC = () => {
 
   /** Подсветка доли в момент, когда она прозвучит, а не когда запланирована. */
   const showAt = (ctx: AudioContext, time: number, update: () => void) => {
-    const id = window.setTimeout(() => {
-      uiTimeoutsRef.current.delete(id);
-      update();
-    }, Math.max(0, (time - ctx.currentTime) * 1000));
-    uiTimeoutsRef.current.add(id);
+    uiTimeouts.set(update, Math.max(0, (time - ctx.currentTime) * 1000));
   };
 
   // Планировщик звука для метронома и драм-машины. Темп, размер и паттерн он
@@ -165,8 +163,7 @@ export const MetronomeScreen: React.FC = () => {
     }
   };
 
-  const schedulerRef = useRef(scheduler);
-  schedulerRef.current = scheduler;
+  const schedulerRef = useLatest(scheduler);
 
   // Запуск и остановка зависят только от isPlaying. Раньше эффект зависел ещё
   // от темпа, размера и паттерна и на каждое их изменение начинал такт заново,
@@ -184,18 +181,16 @@ export const MetronomeScreen: React.FC = () => {
     // Тикер берёт планировщик из ref, а не из замыкания: сам планировщик
     // пересоздаётся на каждый рендер и видит свежие темп и размер.
     const stopTicker = startSchedulerTicker(() => schedulerRef.current());
-    const uiTimeouts = uiTimeoutsRef.current;
 
     return () => {
       stopTicker();
       outputRef.current = null;
       silenceOutput(ctx, output);
-      uiTimeouts.forEach(id => window.clearTimeout(id));
-      uiTimeouts.clear();
+      uiTimeouts.clearAll();
       setCurrentBeat(0);
       setCurrentStep(0);
     };
-  }, [isPlaying]);
+  }, [isPlaying, schedulerRef, uiTimeouts]);
 
   // Контекст живёт, пока открыт экран. Экран размонтируется при уходе с вкладки
   // «Ритм», и незакрытые контексты копились: браузеры ограничивают их число

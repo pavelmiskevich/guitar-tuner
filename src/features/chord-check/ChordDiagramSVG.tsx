@@ -6,6 +6,7 @@ import type { NotationSystem } from '../../domain/notes';
 import { formatNoteName, midiToFrequency } from '../../domain/notes';
 import { getFretNote } from '../../domain/fretboard';
 import { playGuitarString } from '../../audio/synth';
+import { useTimeouts } from '../../ui/useTimeouts';
 import { Volume2 } from 'lucide-react';
 
 interface ChordDiagramSVGProps {
@@ -49,24 +50,7 @@ export const ChordDiagramSVG: React.FC<ChordDiagramSVGProps> = ({
   // На 7 струнах точки по 12 px соседних струн уже касались бы друг друга.
   const dotRadius = Math.min(12, stringSpacing / 2 - 1);
 
-  const activeTimeoutsRef = React.useRef<Set<number>>(new Set());
-
-  React.useEffect(() => {
-    const timeouts = activeTimeoutsRef.current;
-    return () => {
-      timeouts.forEach(id => window.clearTimeout(id));
-      timeouts.clear();
-    };
-  }, []);
-
-  const safeSetTimeout = (cb: () => void, delay: number) => {
-    const id = window.setTimeout(() => {
-      activeTimeoutsRef.current.delete(id);
-      cb();
-    }, delay);
-    activeTimeoutsRef.current.add(id);
-    return id;
-  };
+  const timeouts = useTimeouts();
 
   // Текстовая альтернатива схемы для скринридера (#11): что зажать на какой струне.
   const diagramLabel = `Аппликатура ${voicing.name}${voicing.shape ? `, форма ${voicing.shape}` : ''}: ${frets
@@ -84,7 +68,7 @@ export const ChordDiagramSVG: React.FC<ChordDiagramSVGProps> = ({
       if (fret !== 'x') {
         const note = getFretNote(strIdx, fret, tuning);
         const freq = midiToFrequency(note.midi, a4);
-        safeSetTimeout(() => {
+        timeouts.set(() => {
           playGuitarString(freq, 2.5);
         }, delay);
         delay += 90;

@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { Mic, MicOff, Play } from 'lucide-react';
 import type { Microphone } from '../audio/useMicrophone';
 import { MicInterruptedError } from '../audio/audioEngine';
 import { getMicPermissionHelp } from '../domain/micPermission';
 import { copyToClipboard } from './clipboard';
+import { useTimeouts } from './useTimeouts';
 import './micBar.css';
 
 interface MicBarTestIds {
@@ -165,20 +166,13 @@ export const MicErrorBanner: React.FC<{ mic: Microphone; testId?: string }> = ({
 const MicPermissionHelpBlock: React.FC = () => {
   const [help] = useState(getMicPermissionHelp);
   const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
-    };
-  }, []);
+  const timeouts = useTimeouts();
 
   const copySettingsUrl = async () => {
     if (!help.settingsUrl) return;
     const ok = await copyToClipboard(help.settingsUrl);
     setCopied(ok);
-    if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
-    if (ok) copyTimerRef.current = window.setTimeout(() => setCopied(false), 2000);
+    if (ok) timeouts.set(() => setCopied(false), 2000, 'copy');
   };
 
   return (
