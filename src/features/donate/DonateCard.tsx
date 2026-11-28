@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Coffee, Heart, ExternalLink, Sparkles, Check, Copy, QrCode } from 'lucide-react';
 import { getPublicSiteUrl } from '../../domain/siteUrl';
 import { copyToClipboard } from '../../ui/clipboard';
+import { useTimeouts } from '../../ui/useTimeouts';
 import { HAS_DONATE_QR } from '../../buildInfo';
 import './donate.css';
 
@@ -15,6 +16,8 @@ export const DonateCard = React.memo(function DonateCard() {
   // несуществующего файла падал с ошибкой. Запасной значок — сразу.
   const [imgError, setImgError] = useState(!HAS_DONATE_QR);
 
+  const timeouts = useTimeouts();
+
   const donationUrl = 'https://pay.cloudtips.ru/p/05d48070';
 
   const handleCopyLink = async () => {
@@ -23,7 +26,7 @@ export const DonateCard = React.memo(function DonateCard() {
     const currentUrl = baseSiteUrl.endsWith('/') ? baseSiteUrl : `${baseSiteUrl}/`;
     const ok = await copyToClipboard(currentUrl);
     setCopyStatus(ok ? 'copied' : 'failed');
-    setTimeout(() => setCopyStatus('idle'), ok ? 2000 : 4000);
+    timeouts.set(() => setCopyStatus('idle'), ok ? 2000 : 4000, 'copy');
   };
 
   return (

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { sharedAudioEngine } from '../../audio/audioEngine';
+import { useLatest } from '../../ui/useLatest';
 import { computeSpectrumBars, SPECTRUM_BARS } from '../../audio/spectrumBars';
 
 interface SpectrumCanvasProps {
@@ -21,10 +22,7 @@ const STRONG_LEVEL = 60;
  */
 export const SpectrumCanvas: React.FC<SpectrumCanvasProps> = ({ dimmed }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const dimmedRef = useRef(dimmed);
-  useEffect(() => {
-    dimmedRef.current = dimmed;
-  }, [dimmed]);
+  const dimmedRef = useLatest(dimmed);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -82,7 +80,7 @@ export const SpectrumCanvas: React.FC<SpectrumCanvasProps> = ({ dimmed }) => {
       showLevels();
     });
     return unsubscribe;
-  }, []);
+  }, [dimmedRef]);
 
   return (
     <canvas

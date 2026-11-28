@@ -6,6 +6,7 @@ import { createStringsFromMidi } from '../../domain/tunings';
 import { loadSavedCustomTunings, saveCustomTuning, deleteCustomTuning } from '../../domain/customTunings';
 import { X, Sun, Moon, Sliders, Plus, Trash2, Check } from 'lucide-react';
 import { APP_COMMIT, APP_VERSION } from '../../buildInfo';
+import { useLatest } from '../../ui/useLatest';
 import './settings.css';
 
 interface SettingsModalProps {
@@ -53,10 +54,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const titleId = useId();
   const tuningNameId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const onCloseRef = useRef(onClose);
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
+  const onCloseRef = useLatest(onClose);
 
   // Нативный модальный <dialog> (#11): showModal() делает страницу под ним
   // инертной — Tab не уходит под подложку, — закрывает окно по Escape, а
@@ -85,7 +83,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       dialog.removeEventListener('close', handleClose);
       dialog.removeEventListener('click', handleClick);
     };
-  }, []);
+  }, [onCloseRef]);
 
   const handleStringCountChange = (cnt: number) => {
     setStringCount(cnt);

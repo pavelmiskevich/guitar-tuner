@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { getPublicSiteUrl } from '../../domain/siteUrl';
 import { copyToClipboard } from '../../ui/clipboard';
+import { useTimeouts } from '../../ui/useTimeouts';
 import { buildStandaloneSvg, downloadText, safeFileName } from '../../ui/exportSvg';
 import './fretboard.css';
 
@@ -101,30 +102,14 @@ export const FretboardScreen: React.FC<FretboardScreenProps> = ({
     window.history.replaceState(null, '', urlWithHash(window.location, shareHash));
   }, [shareHash]);
 
-  const activeTimeoutsRef = useRef<Set<number>>(new Set());
-  useEffect(() => {
-    const timeouts = activeTimeoutsRef.current;
-    return () => {
-      timeouts.forEach(id => window.clearTimeout(id));
-      timeouts.clear();
-    };
-  }, []);
-
-  const safeSetTimeout = (cb: () => void, delay: number) => {
-    const id = window.setTimeout(() => {
-      activeTimeoutsRef.current.delete(id);
-      cb();
-    }, delay);
-    activeTimeoutsRef.current.add(id);
-    return id;
-  };
+  const timeouts = useTimeouts();
 
   const handleShareLink = async () => {
     const url = buildShareUrl(getPublicSiteUrl(), window.location.pathname, shareState);
     const ok = await copyToClipboard(url);
     setShareStatus(ok ? 'copied' : 'failed');
     // При неудаче подсказка висит дольше: её надо успеть прочитать.
-    safeSetTimeout(() => setShareStatus('idle'), ok ? 2000 : 5000);
+    timeouts.set(() => setShareStatus('idle'), ok ? 2000 : 5000, 'share');
   };
 
   const detectedChord = viewMode === 'explore' ? detectChordFromFrets(customFrets, tuning, capo) : '';

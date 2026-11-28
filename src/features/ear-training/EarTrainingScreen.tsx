@@ -18,6 +18,8 @@ import {
 import { STORAGE_KEYS, readNumberSetting, writeSetting } from '../../domain/storage';
 import { LiveRegion } from '../../ui/LiveRegion';
 import { SegmentedControl } from '../../ui/SegmentedControl';
+import { useLatest } from '../../ui/useLatest';
+import { useTimeouts } from '../../ui/useTimeouts';
 import type { EarGameMode, EarQuestion } from '../../domain/earTraining';
 import { generateEarQuestion } from '../../domain/earTraining';
 import './earTraining.css';
@@ -60,48 +62,13 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
   // отвечает кнопками, чужой обрыв на тюнере не интересен.
   const [guitarRequested, setGuitarRequested] = useState(false);
 
-  const timeoutRef = useRef<number | null>(null);
-  const activeTimeoutsRef = useRef<Set<number>>(new Set());
+  const timeouts = useTimeouts();
 
-  // Актуальные значения для обработчика аудиопотока: подписка живёт дольше
-  // одного рендера, и замыкание на состояние давало бы устаревшие данные.
-  const isAnsweredRef = useRef(isAnswered);
-  const questionRef = useRef(question);
-  const gameModeRef = useRef(gameMode);
-  const a4Ref = useRef(a4);
-  const notationRef = useRef(notation);
-  const tuningRef = useRef(tuning);
-  const handleSelectRef = useRef<(i: number) => void>(() => {});
   // Следующий ответ принимаем только после нового щипка: иначе непрерывно
   // звучащая струна отвечала бы снова сразу после автоперехода к следующему вопросу.
   const awaitingPluckRef = useRef(false);
   /** Когда в последний раз слышали звук: блокировку снимает устойчивая пауза. */
   const lastSoundAtRef = useRef(0);
-
-  useEffect(() => { isAnsweredRef.current = isAnswered; }, [isAnswered]);
-  useEffect(() => { questionRef.current = question; }, [question]);
-  useEffect(() => { gameModeRef.current = gameMode; }, [gameMode]);
-  useEffect(() => { a4Ref.current = a4; }, [a4]);
-  useEffect(() => { notationRef.current = notation; }, [notation]);
-  useEffect(() => { tuningRef.current = tuning; }, [tuning]);
-
-  const safeSetTimeout = useCallback((cb: () => void, delay: number) => {
-    const id = window.setTimeout(() => {
-      activeTimeoutsRef.current.delete(id);
-      cb();
-    }, delay);
-    activeTimeoutsRef.current.add(id);
-    return id;
-  }, []);
-
-  useEffect(() => {
-    const timeouts = activeTimeoutsRef.current;
-    return () => {
-      timeouts.forEach(id => window.clearTimeout(id));
-      timeouts.clear();
-    };
-  }, []);
-
 
   // Воспроизведение звука текущего вопроса
   const playCurrentSound = useCallback((notes: { freq: number; delay: number }[]) => {
@@ -109,15 +76,15 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
     let maxDelay = 0;
     notes.forEach(({ freq, delay }) => {
       maxDelay = Math.max(maxDelay, delay);
-      safeSetTimeout(() => {
+      timeouts.set(() => {
         playGuitarString(freq, 2.2);
       }, delay);
     });
 
-    safeSetTimeout(() => {
+    timeouts.set(() => {
       setIsPlayingSound(false);
     }, maxDelay + 500);
-  }, [safeSetTimeout]);
+  }, [timeouts]);
 
   // Новый вопрос в текущем режиме; сам генератор — в domain/earTraining.ts.
   const generateNewQuestion = useCallback(() => {
@@ -125,19 +92,15 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
     setSelectedOption(null);
     const q = generateEarQuestion(gameMode, tuning, notation, a4);
     setQuestion(q);
-    safeSetTimeout(() => playCurrentSound(q.notesToPlay), 150);
-  }, [gameMode, tuning, notation, a4, playCurrentSound, safeSetTimeout]);
+    timeouts.set(() => playCurrentSound(q.notesToPlay), 150);
+  }, [gameMode, tuning, notation, a4, playCurrentSound, timeouts]);
 
   // Запуск игры при смене режима
   useEffect(() => {
+    // Вопрос случайный и сразу ставит в очередь свой звук — это действие, а не
+    // вычисление из пропсов: в рендере ему не место.
+    // oxlint-disable-next-line react/set-state-in-effect
     generateNewQuestion();
-    return () => {
-      // Таймер ставится уже после запуска эффекта (при ответе на вопрос), поэтому
-      // читать нужно именно актуальное значение ref: копия, снятая на старте
-      // эффекта, всегда была бы null и оставляла бы таймер висеть.
-      // oxlint-disable-next-line react-hooks/exhaustive-deps
-      if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    };
   }, [generateNewQuestion]);
 
   const handleSelectOption = (index: number) => {
@@ -157,10 +120,10 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
         writeSetting(STORAGE_KEYS.earBestStreak, String(newStreak));
       }
       // Победный звук (пентатоника вверх)
-      safeSetTimeout(() => {
+      timeouts.set(() => {
         playGuitarString(523.25, 0.4); // C5
-        safeSetTimeout(() => playGuitarString(659.25, 0.4), 80); // E5
-        safeSetTimeout(() => playGuitarString(783.99, 0.8), 160); // G5
+        timeouts.set(() => playGuitarString(659.25, 0.4), 80); // E5
+        timeouts.set(() => playGuitarString(783.99, 0.8), 160); // G5
       }, 200);
     } else {
       setStreak(0);
@@ -174,6 +137,10 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
     const t = window.setTimeout(() => generateNewQuestion(), AUTO_NEXT_MS);
     return () => window.clearTimeout(t);
   }, [isAnswered, generateNewQuestion]);
+
+  // Актуальные значения для обработчика аудиопотока: подписка живёт дольше
+  // одного рендера, и замыкание на состояние давало бы устаревшие данные.
+  const latestRef = useLatest({ isAnswered, question, gameMode, a4, notation, tuning, handleSelectOption });
 
   // Ответ игрой на инструменте. Режим «Мажор/минор» сюда не попадает:
   // характер аккорда одной струной не сыграть, переключатель там скрыт.
@@ -191,23 +158,24 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
         return;
       }
       lastSoundAtRef.current = performance.now();
-      if (isAnsweredRef.current || !questionRef.current || awaitingPluckRef.current) return;
+      const latest = latestRef.current;
+      const q = latest.question;
+      if (latest.isAnswered || !q || awaitingPluckRef.current) return;
 
-      const q = questionRef.current;
       const freq = estimate.frequency;
       let matched = -1;
 
-      if (gameModeRef.current === 'note') {
+      if (latest.gameMode === 'note') {
         // Вопрос про ноту, а не про октаву: E2 и E4 одинаково засчитываются за E.
-        const name = midiToPitch(frequencyToMidi(freq, a4Ref.current)).name;
-        matched = q.options.indexOf(formatNoteName(name, notationRef.current));
+        const name = midiToPitch(frequencyToMidi(freq, latest.a4)).name;
+        matched = q.options.indexOf(formatNoteName(name, latest.notation));
       } else {
         // Ищем ближайшую открытую струну и требуем попадания в узкий допуск,
         // иначе случайный звук засчитался бы за ответ.
         let best = -1;
         let bestCents = Infinity;
-        tuningRef.current.strings.forEach((str, i) => {
-          const d = Math.abs(calculateCents(freq, midiToFrequency(str.open.midi, a4Ref.current)));
+        latest.tuning.strings.forEach((str, i) => {
+          const d = Math.abs(calculateCents(freq, midiToFrequency(str.open.midi, latest.a4)));
           if (d < bestCents) { bestCents = d; best = i; }
         });
         if (bestCents <= STRING_MATCH_CENTS) matched = best;
@@ -216,14 +184,12 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
       // Посторонний звук просто игнорируется — он не должен обнулять серию.
       if (matched >= 0) {
         awaitingPluckRef.current = true;
-        handleSelectRef.current(matched);
+        latest.handleSelectOption(matched);
       }
     });
 
     return unsubscribe;
-  }, [answerMode, gameMode]);
-
-  useEffect(() => { handleSelectRef.current = handleSelectOption; });
+  }, [answerMode, gameMode, latestRef]);
 
   const enableGuitarAnswers = async () => {
     setGuitarRequested(true);
