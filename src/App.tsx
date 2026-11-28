@@ -5,6 +5,7 @@ import { loadSavedCustomTunings } from './domain/customTunings';
 import { sharedAudioEngine } from './audio/audioEngine';
 import type { NotationSystem } from './domain/notes';
 import type { TabId } from './domain/deepLink';
+import './app.css';
 import { parseTabFromHash, resolveSharedTuning, urlWithHash } from './domain/deepLink';
 import { STORAGE_KEYS, readEnumSetting, readNumberSetting, readSetting, writeSetting } from './domain/storage';
 import { TunerScreen } from './features/tuner/TunerScreen';
@@ -208,15 +209,7 @@ export const App: React.FC = () => {
   const activeTitle = NAV_ITEMS.find(item => item.id === activeTab)?.title ?? '';
 
   return (
-    <div
-      style={{
-        minHeight: '100dvh',
-        display: 'flex',
-        flexDirection: 'column',
-        background: 'var(--ink-950)',
-        color: 'var(--ink-050)'
-      }}
-    >
+    <div className="app-shell">
       {/* Верхняя панель (Header) */}
       <header className="app-header">
         <div className="header-inner">
@@ -253,11 +246,10 @@ export const App: React.FC = () => {
             <MicIndicator />
             <a
               id="github-link"
-              className="btn btn-ghost btn-sm"
+              className="btn btn-ghost btn-sm app-header-btn"
               href="https://github.com/pavelmiskevich/guitar-tuner"
               target="_blank"
               rel="noopener noreferrer"
-              style={{ padding: '8px 12px' }}
               title="Исходный код на GitHub"
               aria-label="Открыть исходный код на GitHub"
               data-testid="github-link"
@@ -267,9 +259,8 @@ export const App: React.FC = () => {
             </a>
             <button
               id="settings-open"
-              className="btn btn-ghost btn-sm"
+              className="btn btn-ghost btn-sm app-header-btn"
               onClick={() => setIsSettingsOpen(true)}
-              style={{ padding: '8px 12px' }}
               title="Настройки"
               aria-label="Открыть настройки"
               data-testid="settings-open"
@@ -281,19 +272,7 @@ export const App: React.FC = () => {
       </header>
 
       {/* Основной контент */}
-      <main
-        className="app-main"
-        style={{
-          flex: 1,
-          padding: 'var(--s6) var(--s4)',
-          maxWidth: '1200px',
-          margin: '0 auto',
-          width: '100%',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center'
-        }}
-      >
+      <main className="app-main">
         {/* Сбой одной вкладки не должен оставлять пустую страницу: граница
             показывает сообщение, а смена вкладки (key) даёт ей новую попытку. */}
         <ErrorBoundary
@@ -353,21 +332,10 @@ export const App: React.FC = () => {
           <button
             key={id}
             id={`nav-mobile-${id}`}
+            className="app-tab"
             onClick={() => navigateTab(id)}
             aria-current={activeTab === id ? 'page' : undefined}
             data-testid={`nav-mobile-${id}`}
-            style={{
-              flex: 1,
-              height: '100%',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '2px',
-              color: activeTab === id ? 'var(--brand)' : 'var(--ink-300)',
-              fontSize: '11px',
-              fontWeight: activeTab === id ? 700 : 500
-            }}
           >
             <Icon size={18} aria-hidden="true" />
             <span>{short}</span>

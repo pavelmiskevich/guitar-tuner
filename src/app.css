@@ -1,0 +1,48 @@
+/*
+ * Каркас приложения (#16): оболочка, кнопки шапки, основной контент и нижний
+ * таб-бар. Раньше это были инлайновые стили App.tsx. Раскладка шапки и правила
+ * для узкого экрана — в index.css.
+ */
+
+.app-shell {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--ink-950);
+  color: var(--ink-050);
+}
+
+/* Три класса: отступы главнее .btn-sm при любом порядке подключения CSS. */
+.app-header .btn.app-header-btn {
+  padding: var(--s2) var(--s3);
+}
+
+/* Нижний отступ под таб-бар задаёт index.css, он там с !important. */
+.app-shell .app-main {
+  flex: 1;
+  padding: var(--s6) var(--s4);
+  max-width: 1200px;
+  margin: 0 auto;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.mobile-bottom-nav .app-tab {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--ink-300);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.mobile-bottom-nav .app-tab[aria-current="page"] {
+  color: var(--brand);
+  font-weight: 700;
+}

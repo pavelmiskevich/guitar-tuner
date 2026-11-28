@@ -1,0 +1,34 @@
+/* Сообщение о сбое экрана (#16). Два класса — главнее .panel при любом порядке CSS. */
+.panel.error-panel {
+  width: 100%;
+  max-width: 520px;
+  margin: var(--s6) auto;
+  padding: var(--s6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  text-align: center;
+}
+
+.error-panel .error-panel-title {
+  margin: 0;
+  font-size: var(--fs-subhead);
+}
+
+.error-panel .error-panel-text {
+  margin: 0;
+  color: var(--ink-300);
+}
+
+.error-panel .error-panel-details {
+  font-size: var(--fs-caption);
+  color: var(--ink-300);
+  word-break: break-word;
+}
+
+.error-panel .error-panel-actions {
+  display: flex;
+  gap: var(--s3);
+  justify-content: center;
+  flex-wrap: wrap;
+}

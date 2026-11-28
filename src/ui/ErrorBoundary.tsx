@@ -1,4 +1,5 @@
 import React from 'react';
+import './errorBoundary.css';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -39,29 +40,19 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     return (
       <div
         role="alert"
-        className="panel"
+        className="panel error-panel"
         data-testid="error-boundary"
-        style={{
-          width: '100%',
-          maxWidth: '520px',
-          margin: 'var(--s6) auto',
-          padding: 'var(--s6)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 'var(--s4)',
-          textAlign: 'center'
-        }}
       >
-        <h2 style={{ margin: 0, fontSize: 'var(--fs-subhead)' }}>Что-то пошло не так</h2>
-        <p style={{ margin: 0, color: 'var(--ink-300)' }}>
+        <h2 className="error-panel-title">Что-то пошло не так</h2>
+        <p className="error-panel-text">
           На этом экране произошла ошибка. Настройки и сохранённые строи не пострадали.
         </p>
         {error.message && (
-          <code style={{ fontSize: 'var(--fs-caption)', color: 'var(--ink-300)', wordBreak: 'break-word' }}>
+          <code className="error-panel-details">
             {error.message}
           </code>
         )}
-        <div style={{ display: 'flex', gap: 'var(--s3)', justifyContent: 'center', flexWrap: 'wrap' }}>
+        <div className="error-panel-actions">
           {onReset && (
             <button className="btn btn-ghost" onClick={this.handleReset} data-testid="error-boundary-reset">
               {resetLabel}
