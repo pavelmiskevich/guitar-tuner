@@ -4,6 +4,7 @@ import type { Microphone } from '../audio/useMicrophone';
 import { MicInterruptedError } from '../audio/audioEngine';
 import { getMicPermissionHelp } from '../domain/micPermission';
 import { copyToClipboard } from './clipboard';
+import './micBar.css';
 
 interface MicBarTestIds {
   /** Крупная кнопка включения. */
@@ -40,22 +41,11 @@ export const MicBar: React.FC<MicBarProps> = ({
   if (!mic.isOn) {
     return (
       <button
-        className="btn btn-primary"
+        className="btn btn-primary mic-start"
         onClick={() => void mic.start()}
         disabled={mic.isRequesting}
         aria-busy={mic.isRequesting}
         data-testid={testIds.start}
-        style={{
-          width: '100%',
-          padding: '16px 24px',
-          fontSize: '17px',
-          fontWeight: 800,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: '10px',
-          boxShadow: '0 4px 20px var(--shadow-brand)'
-        }}
       >
         <Mic size={22} /> {mic.isRequesting ? 'Ждём разрешения на микрофон…' : startLabel}
       </button>
@@ -63,23 +53,10 @@ export const MicBar: React.FC<MicBarProps> = ({
   }
 
   return (
-    <div
-      data-testid={testIds.status}
-      data-state={mic.state}
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        padding: '8px 16px',
-        background: 'var(--ink-900)',
-        border: '1px solid var(--ink-700)',
-        borderRadius: 'var(--r-pill)',
-        gap: '12px'
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+    <div className="mic-bar" data-testid={testIds.status} data-state={mic.state}>
+      <div className="mic-bar-state">
         <span className="mic-dot" data-state={mic.state} />
-        <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--ink-100)' }}>
+        <span className="mic-bar-label">
           {/* Пауза — честно: оценки сейчас не приходят. */}
           {mic.isPaused ? 'Микрофон на паузе' : activeLabel}
         </span>
@@ -87,23 +64,21 @@ export const MicBar: React.FC<MicBarProps> = ({
 
       {!mic.isPaused && children}
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+      <div className="mic-bar-actions">
         {mic.isPaused && (
           <button
-            className="btn btn-ghost btn-sm"
+            className="btn btn-ghost btn-sm mic-bar-btn"
             data-testid="mic-resume"
             onClick={() => void mic.start()}
-            style={{ padding: '4px 10px', fontSize: '12px' }}
             title="Продолжить анализ"
           >
             <Play size={14} /> Продолжить
           </button>
         )}
         <button
-          className="btn btn-ghost btn-sm"
+          className="btn btn-ghost btn-sm mic-bar-btn mic-bar-btn--stop"
           data-testid={testIds.stop}
           onClick={mic.stop}
-          style={{ padding: '4px 10px', fontSize: '12px', color: 'var(--ink-300)', borderColor: 'var(--ink-700)' }}
           title="Остановить микрофон"
         >
           <MicOff size={14} /> Выкл
@@ -178,7 +153,7 @@ export const MicErrorBanner: React.FC<{ mic: Microphone; testId?: string }> = ({
 
   return (
     <div className="banner err mic-alert" role="alert" data-testid={testId} data-issue={mic.issue ?? undefined}>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+      <div className="mic-alert-body">
         <b>{title}</b>
         <span>{text}</span>
         {showPermissionHelp && <MicPermissionHelpBlock />}
@@ -212,29 +187,19 @@ const MicPermissionHelpBlock: React.FC = () => {
         <b>Быстрее всего:</b> {help.quickStep}
       </span>
 
-      <span style={{ color: 'var(--ink-300)' }}>
+      <span className="mic-help-path">
         Или через настройки: {help.settingsPath}
       </span>
 
       {help.settingsUrl && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <code
-            data-testid="mic-settings-url"
-            style={{
-              background: 'var(--ink-900)',
-              border: '1px solid var(--ink-700)',
-              borderRadius: 'var(--r-sm)',
-              padding: '4px 8px',
-              fontFamily: 'var(--font-num)',
-              fontSize: '12px'
-            }}
-          >
+        <div className="mic-help-url-row">
+          <code className="mic-help-url" data-testid="mic-settings-url">
             {help.settingsUrl}
           </code>
           <button className="btn btn-ghost btn-sm" data-testid="mic-copy-settings" onClick={copySettingsUrl}>
             {copied ? 'Скопировано ✓' : 'Скопировать адрес'}
           </button>
-          <span style={{ fontSize: '11px', color: 'var(--ink-300)' }}>
+          <span className="mic-help-note">
             Вставьте в адресную строку новой вкладки — по ссылке браузер такие
             адреса не открывает.
           </span>
