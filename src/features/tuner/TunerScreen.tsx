@@ -258,12 +258,15 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
 
   // Микрофон выключили — здесь, с другого экрана или из шапки — или поток
   // оборвался: последние показания больше не относятся к звуку, гасим их.
-  useEffect(() => {
-    if (isListening) return;
-    setIsSoundActive(false);
-    setIsStableTuned(false);
-    setMeasuredFreq(0);
-  }, [isListening]);
+  const [wasListening, setWasListening] = useState(isListening);
+  if (wasListening !== isListening) {
+    setWasListening(isListening);
+    if (!isListening) {
+      setIsSoundActive(false);
+      setIsStableTuned(false);
+      setMeasuredFreq(0);
+    }
+  }
 
   // Обработчики стабильны между кадрами: иначе мемоизированные чипы
   // перерисовывались бы вместе с экраном (#14).

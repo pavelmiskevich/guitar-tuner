@@ -223,6 +223,19 @@ test.describe('тюнер', () => {
     await expect(page.getByTestId('tuner-target')).toHaveText('—');
   });
 
+  test('выбранная струна не переживает строй, где её нет', async ({ page }) => {
+    const firstString = page.getByTestId('string-chip-1');
+    await firstString.click();
+    await expect(firstString).toHaveAttribute('aria-pressed', 'true');
+
+    // У баса четыре струны: шестого индекса нет, выбор сбрасывается насовсем.
+    await page.getByTestId('tuning-select').selectOption('bass-4');
+    await expect(page.getByTestId('string-chip-5')).toHaveCount(0);
+
+    await page.getByTestId('tuning-select').selectOption('standard-e');
+    await expect(firstString).toHaveAttribute('aria-pressed', 'false');
+  });
+
   test('смена эталона A4 сбрасывает отметки струн и прошлые показания (#3)', async ({ page }) => {
     await tuneSixthStringThenSilence(page);
 

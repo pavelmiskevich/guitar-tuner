@@ -232,9 +232,11 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
 
   // Микрофон выключили из шапки или поток оборвался: ответ игрой больше
   // невозможен, и подсказка «Сыграйте ноту» вводила бы в заблуждение.
-  useEffect(() => {
+  const [wasMicOn, setWasMicOn] = useState(mic.isOn);
+  if (wasMicOn !== mic.isOn) {
+    setWasMicOn(mic.isOn);
     if (!mic.isOn) setAnswerMode('buttons');
-  }, [mic.isOn]);
+  }
 
   const handleNext = () => {
     generateNewQuestion();

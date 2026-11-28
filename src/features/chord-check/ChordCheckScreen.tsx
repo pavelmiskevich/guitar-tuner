@@ -89,13 +89,21 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
   // Сброс статусов при смене аккорда или строя
   // Захват удара тоже прерывается: он записан под прежний аккорд. Раньше
   // интервал захвата убивался, а флаг оставался, и кнопка зависала (#4).
-  useEffect(() => {
+  // Сброс — прямо в рендере: эффект успевал показать кадр, где новый аккорд
+  // стоит рядом со статусами прежнего. Ворота устойчивого тона сбрасывает
+  // подписка ниже — она перезапускается на те же изменения.
+  const [statusesFor, setStatusesFor] = useState({ selectedVoicing, tuning, a4 });
+  if (
+    statusesFor.selectedVoicing !== selectedVoicing ||
+    statusesFor.tuning !== tuning ||
+    statusesFor.a4 !== a4
+  ) {
+    setStatusesFor({ selectedVoicing, tuning, a4 });
     setStringStatuses(initChordStatuses(selectedVoicing, tuning, a4));
     setLastMatchedIndex(null);
-    steadyGateRef.current.reset();
     setStrumPhase('idle');
     setCaptureProgress(0);
-  }, [selectedVoicing, tuning, a4]);
+  }
 
   useEffect(() => {
     const gate = steadyGateRef.current;
@@ -162,10 +170,13 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
 
   // Микрофон выключили (здесь, из шапки) или поток оборвался посреди захвата
   // удара: дожидаться незачем — сигнала всё равно не будет.
-  useEffect(() => {
-    if (mic.isOn) return;
-    setStrumPhase(phase => (phase === 'waiting' || phase === 'recording' ? 'idle' : phase));
-  }, [mic.isOn]);
+  // Реагируем на само выключение, а не на «микрофон не включён»: сразу после
+  // mic.start() фаза ожидания может прийти раньше, чем обновится mic.isOn.
+  const [wasMicOn, setWasMicOn] = useState(mic.isOn);
+  if (wasMicOn !== mic.isOn) {
+    setWasMicOn(mic.isOn);
+    if (!mic.isOn && isCapturingStrum) setStrumPhase('idle');
+  }
 
   /**
    * Захват удара для полифонического анализа (Режим B). Запись начинается не по

@@ -190,4 +190,13 @@ test.describe('тренажёр слуха', () => {
     await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('E2'));
     await expect(page.getByTestId('et-score')).toContainText('/ 2', { timeout: 12_000 });
   });
+
+  test('выключение микрофона возвращает ответ кнопками', async ({ page }) => {
+    await page.getByTestId('et-input-guitar').click();
+    await expect(page.getByTestId('et-guitar-hint')).toBeVisible();
+
+    await page.getByTestId('header-mic').click();
+    await expect(page.getByTestId('et-guitar-hint')).toHaveCount(0);
+    await expect(page.getByTestId('et-input-buttons')).toHaveAttribute('aria-pressed', 'true');
+  });
 });
