@@ -208,4 +208,19 @@ test.describe('проверка аккорда: удар (#4)', () => {
     await expect(page.getByTestId('cc-strum-start')).toContainText('Ударьте по всем струнам');
     await expect(page.getByTestId('cc-strum-waiting')).toHaveCount(0);
   });
+
+  test('выключение микрофона во время захвата прерывает ожидание', async ({ page }) => {
+    await page.getByTestId('cc-strum-start').click();
+    await expect(page.getByTestId('cc-strum-waiting')).toBeVisible();
+
+    await page.getByTestId('header-mic').click();
+    await expect(page.getByTestId('cc-strum-waiting')).toHaveCount(0);
+    await expect(page.getByTestId('cc-strum-start')).toBeEnabled();
+
+    // Повторный захват сам включает микрофон и не сбрасывается тут же.
+    await page.getByTestId('cc-strum-start').click();
+    await expect(page.getByTestId('cc-strum-waiting')).toBeVisible();
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId('cc-strum-waiting')).toBeVisible();
+  });
 });

@@ -142,10 +142,11 @@ export const App: React.FC = () => {
 
   // Выбранная струна не должна пережить переход на строй, где её нет
   // (гитара → бас): тюнер держал бы приоритет на несуществующем индексе.
-  const stringCount = currentTuning.strings.length;
-  useEffect(() => {
-    setLockedStringIndex((idx) => (idx !== null && idx >= stringCount ? null : idx));
-  }, [stringCount]);
+  // Сброс — прямо в рендере, а не эффектом: эффект успевал показать кадр с
+  // индексом, которого в новом строе нет.
+  if (lockedStringIndex !== null && lockedStringIndex >= currentTuning.strings.length) {
+    setLockedStringIndex(null);
+  }
 
   /**
    * Смена вкладки пользователем — новая запись истории, чтобы работали «Назад»
