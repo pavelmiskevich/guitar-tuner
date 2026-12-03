@@ -105,23 +105,64 @@ test.describe('PWA', () => {
     expect(result).toBe('сетевая ошибка');
   });
 
-  test('держит один кэш, названный по хэшу сборки, и удаляет старые (#9)', async ({ page }) => {
-    // Кэш от прежней версии воркера, у которой имя было константой.
-    await page.addInitScript(() => {
-      void caches.open('night-rehearsal-v2');
-    });
+  test('при обновлении удаляет старые кэши своей области и сохраняет соседние (#81)', async ({ page }) => {
     await page.goto('/');
     await waitForServiceWorker(page);
 
-    const { keys, cached } = await page.evaluate(async () => {
-      const keys = await caches.keys();
-      const cache = await caches.open(keys[0]);
-      const cached = (await cache.keys()).map((r) => new URL(r.url).pathname);
-      return { keys, cached };
+    await page.evaluate(async () => {
+      // Старые кэши без области определяются по адресу сохранённой страницы.
+      await (await caches.open('night-rehearsal-v2')).put('/index.html', new Response('старая сборка'));
+      await (await caches.open('gt-precache-000000000000')).put('/index.html', new Response('старая сборка'));
+      await caches.open('gt-precache:%2F:000000000000');
+
+      const shared = await caches.open('gt-precache-111111111111');
+      await shared.put('/index.html', new Response('тюнер'));
+      await shared.put('/practice/index.html', new Response('тюнер в соседней области'));
+
+      const legacyNeighbor = await caches.open('night-rehearsal-v1');
+      await legacyNeighbor.put('/practice/index.html', new Response('старая соседняя сборка'));
+      const neighbor = await caches.open('gt-precache:%2Fpractice%2F:000000000000');
+      await neighbor.put('/practice/index.html', new Response('соседняя сборка'));
+
+      const foreign = await caches.open('metronome-lessons');
+      await foreign.put('/lessons/first.json', new Response('первый урок'));
+
+      // Смена URL запускает установку и активацию даже с той же сборкой.
+      await navigator.serviceWorker.register('/sw.js?update');
+    });
+    await page.waitForFunction(() => {
+      const controller = navigator.serviceWorker.controller;
+      return controller?.scriptURL.endsWith('/sw.js?update') && controller.state === 'activated';
     });
 
-    expect(keys).toHaveLength(1);
-    expect(keys[0]).toMatch(/^gt-precache-[0-9a-f]{12}$/);
+    const { keys, current, cached, foreignLesson, neighborPage, legacyNeighborPage, sharedPage } = await page.evaluate(async () => {
+      const keys = await caches.keys();
+      const current = keys.filter((key) => key.startsWith('gt-precache:%2F:'));
+      const cached = current.length === 1
+        ? (await (await caches.open(current[0])).keys()).map((request) => new URL(request.url).pathname)
+        : [];
+      const readCache = async (name: string, url: string) => (await caches.match(url, { cacheName: name }))?.text();
+
+      return {
+        keys,
+        current,
+        cached,
+        foreignLesson: await readCache('metronome-lessons', '/lessons/first.json'),
+        neighborPage: await readCache('gt-precache:%2Fpractice%2F:000000000000', '/practice/index.html'),
+        legacyNeighborPage: await readCache('night-rehearsal-v1', '/practice/index.html'),
+        sharedPage: await readCache('gt-precache-111111111111', '/practice/index.html'),
+      };
+    });
+
+    expect(foreignLesson).toBe('первый урок');
+    expect(neighborPage).toBe('соседняя сборка');
+    expect(legacyNeighborPage).toBe('старая соседняя сборка');
+    expect(sharedPage).toBe('тюнер в соседней области');
+    expect(keys).not.toContain('night-rehearsal-v2');
+    expect(keys).not.toContain('gt-precache-000000000000');
+    expect(keys).not.toContain('gt-precache:%2F:000000000000');
+    expect(current).toHaveLength(1);
+    expect(current[0]).toMatch(/^gt-precache:%2F:[0-9a-f]{12}$/);
     expect(cached).toContain('/index.html');
     expect(cached).toContain('/manifest.json');
     expect(cached.some((p) => /^\/assets\/index-.+\.js$/.test(p))).toBe(true);
