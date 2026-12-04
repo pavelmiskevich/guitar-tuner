@@ -24,6 +24,8 @@ interface SettingsModalProps {
   onCustomTuningDeleted?: (id: string) => void;
 }
 
+type CustomTuningError = { action: 'save' } | { action: 'delete'; tuningId: string };
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   onClose,
@@ -40,6 +42,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [customTunings, setCustomTunings] = useState<Tuning[]>(() => loadSavedCustomTunings());
   const [isCreatingCustom, setIsCreatingCustom] = useState(false);
+  const [customTuningError, setCustomTuningError] = useState<CustomTuningError | null>(null);
   const [newTuningName, setNewTuningName] = useState('');
   // Пустое название раньше молча блокировало сохранение — теперь ошибка
   // показывается и снимается при вводе (#131).
@@ -74,7 +77,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!dialog) return;
     // Escape и close() приходят сюда событием close — состояние окна
     // в App синхронизируется отсюда.
-    const handleClose = () => onCloseRef.current();
+    const handleClose = () => {
+      setCustomTuningError(null);
+      onCloseRef.current();
+    };
     // Щелчок по подложке: панель занимает всё окно, так что целью щелчка
     // сам <dialog> бывает только за её пределами — на ::backdrop. Но и
     // нажатие должно начаться на подложке: перетаскивание ползунка A4 или
@@ -125,7 +131,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       isCustom: true
     };
 
-    saveCustomTuning(newTuning);
+    if (!saveCustomTuning(newTuning)) {
+      setCustomTuningError({ action: 'save' });
+      return;
+    }
+
+    setCustomTuningError(null);
     setCustomTunings(loadSavedCustomTunings());
     setIsCreatingCustom(false);
     setNewTuningName('');
@@ -133,7 +144,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleDeleteTuning = (id: string) => {
-    deleteCustomTuning(id);
+    if (!deleteCustomTuning(id)) {
+      setCustomTuningError({ action: 'delete', tuningId: id });
+      return;
+    }
+
+    setCustomTuningError(null);
     setCustomTunings(loadSavedCustomTunings());
     onCustomTuningDeleted?.(id);
   };
@@ -388,8 +404,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 ))}
               </div>
 
+              {customTuningError?.action === 'save' && (
+                <div className="banner err" role="alert">Не удалось сохранить строй. Повторите попытку.</div>
+              )}
+
               <div className="set-custom-actions">
-                <button className="btn btn-ghost btn-sm" onClick={() => setIsCreatingCustom(false)}>
+                <button
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setCustomTuningError(null);
+                    setIsCreatingCustom(false);
+                  }}
+                >
                   Отмена
                 </button>
                 <button className="btn btn-primary btn-sm" onClick={handleSaveNewCustomTuning} data-testid="custom-tuning-save">
@@ -403,23 +429,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {customTunings.length > 0 && (
             <div className="set-saved-list">
               {customTunings.map(ct => (
-                <div key={ct.id} className="set-saved-item">
-                  <div>
-                    <b>{ct.name}</b>
-                    <span className="set-saved-strings">
-                      ({ct.strings.map(s => `${formatNoteName(s.open.name, notation)}${s.open.octave}`).join(' ')})
-                    </span>
+                <React.Fragment key={ct.id}>
+                  <div className="set-saved-item">
+                    <div>
+                      <b>{ct.name}</b>
+                      <span className="set-saved-strings">
+                        ({ct.strings.map(s => `${formatNoteName(s.open.name, notation)}${s.open.octave}`).join(' ')})
+                      </span>
+                    </div>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => handleDeleteTuning(ct.id)}
+                      data-testid="custom-tuning-delete"
+                      aria-label={`Удалить пользовательский строй ${ct.name}`}
+                      title="Удалить строй"
+                    >
+                      <Trash2 size={14} color="var(--sig-off)" />
+                    </button>
                   </div>
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => handleDeleteTuning(ct.id)}
-                    data-testid="custom-tuning-delete"
-                    aria-label={`Удалить пользовательский строй ${ct.name}`}
-                    title="Удалить строй"
-                  >
-                    <Trash2 size={14} color="var(--sig-off)" />
-                  </button>
-                </div>
+                  {customTuningError?.action === 'delete' && customTuningError.tuningId === ct.id && (
+                    <div className="banner err" role="alert">Не удалось удалить строй. Повторите попытку.</div>
+                  )}
+                </React.Fragment>
               ))}
             </div>
           )}
