@@ -69,17 +69,19 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
   const mic = useMicrophone();
   // На паузе микрофон захвачен, но оценок нет: показания просто не обновляются.
   const isListening = mic.isOn;
-  const [measuredFreq, setMeasuredFreq] = useState(0);
-  const [targetFreq, setTargetFreq] = useState(0);
+  const [lastMeasuredFreq, setMeasuredFreq] = useState(0);
   const [cents, setCents] = useState(0);
   const [activeString, setActiveString] = useState<StringSpec | null>(null);
-  const [isSoundActive, setIsSoundActive] = useState(false);
+  const [soundDetected, setIsSoundActive] = useState(false);
   const [isStableTuned, setIsStableTuned] = useState(false);
   const [inputLevelDb, setInputLevelDb] = useState(-100);
   const [isClipping, setIsClipping] = useState(false);
   const [autoAdvance, setAutoAdvance] = useState(false);
   const [tunedStrings, setTunedStrings] = useState<Set<number>>(new Set());
   const [showSpectrum, setShowSpectrum] = useState(false);
+
+  const measuredFreq = isListening ? lastMeasuredFreq : 0;
+  const isSoundActive = isListening && soundDetected;
 
   const stableTimerRef = useRef<number | null>(null);
   const smootherRef = useRef(new MedianSmoother());
@@ -112,7 +114,6 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
     setTunedStrings(new Set());
     setActiveString(null);
     setMeasuredFreq(0);
-    setTargetFreq(0);
     setCents(0);
     setIsStableTuned(false);
     setIsSoundActive(false);
@@ -192,8 +193,6 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       setActiveString(currentTargetStr);
 
       const tFreq = midiToFrequency(currentTargetStr.open.midi, curA4);
-      setTargetFreq(tFreq);
-
       const dCents = calculateCents(freq, tFreq);
       setCents(roundTo(dCents, 0.1));
 
@@ -231,8 +230,17 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       }
     });
 
+    const unsubscribeCaptureState = sharedAudioEngine.subscribeState(() => {
+      if (sharedAudioEngine.isCapturing()) return;
+      // Экран гасит показания сразу, а состояние очищается для следующего захвата.
+      setIsSoundActive(false);
+      setIsStableTuned(false);
+      setMeasuredFreq(0);
+    });
+
     return () => {
       unsubscribe();
+      unsubscribeCaptureState();
       if (stableTimerRef.current) clearTimeout(stableTimerRef.current);
       if (soundDecayTimerRef.current) clearTimeout(soundDecayTimerRef.current);
     };
@@ -240,18 +248,6 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
 
   const [isPlayingSample, setIsPlayingSample] = useState(false);
   const timeouts = useTimeouts();
-
-  // Микрофон выключили — здесь, с другого экрана или из шапки — или поток
-  // оборвался: последние показания больше не относятся к звуку, гасим их.
-  const [wasListening, setWasListening] = useState(isListening);
-  if (wasListening !== isListening) {
-    setWasListening(isListening);
-    if (!isListening) {
-      setIsSoundActive(false);
-      setIsStableTuned(false);
-      setMeasuredFreq(0);
-    }
-  }
 
   // Обработчики стабильны между кадрами: иначе мемоизированные чипы
   // перерисовывались бы вместе с экраном (#14).
@@ -268,15 +264,20 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
     if (str) handlePlayReference(str);
   }, [onSelectString, lockedStringIndex, tuning, handlePlayReference]);
 
-  const currentTargetStr = activeString
-    ? activeString
-    : (lockedStringIndex !== null ? tuning.strings[lockedStringIndex] : tuning.strings[0]);
-  const currentDisplayNote = currentTargetStr ? currentTargetStr.open : (tuning.strings[0]?.open || { name: 'E', octave: 2, midi: 40 });
+  const hasPitch = isListening && measuredFreq > 0 && isSoundActive;
+  const detectedTarget = hasPitch && !mic.isPaused ? activeString : null;
+  const selectedTarget = lockedStringIndex === null ? null : tuning.strings[lockedStringIndex];
+  // При активном анализе цель определяет звук. Без показаний ручной выбор
+  // имеет приоритет над последней автоматически распознанной струной.
+  const targetString = detectedTarget ?? selectedTarget ?? activeString;
+  const referenceString = targetString ?? tuning.strings[0];
+  const targetFreq = targetString ? midiToFrequency(targetString.open.midi, a4) : 0;
+  const currentDisplayNote = referenceString?.open ?? { name: 'E', octave: 2, midi: 40 };
   const displayNoteName = formatNoteName(currentDisplayNote.name, notation);
 
   const handlePlayCurrentNote = () => {
-    if (currentTargetStr) {
-      handlePlayReference(currentTargetStr);
+    if (referenceString) {
+      handlePlayReference(referenceString);
     } else {
       const f = midiToFrequency(currentDisplayNote.midi, a4);
       playGuitarString(f, 2.8);
@@ -287,7 +288,6 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
 
   // Озвучка для скринридера (#11): смысл показаний, не чаще раза в полторы
   // секунды — иначе диктор не успевает договорить.
-  const hasPitch = isListening && measuredFreq > 0 && isSoundActive;
   const announcement = useThrottledAnnouncement(
     tunerAnnouncement({
       hasPitch,
