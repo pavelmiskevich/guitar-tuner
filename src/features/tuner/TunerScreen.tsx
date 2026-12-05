@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import type { Tuning, StringSpec } from '../../domain/tunings';
 import { findClosestString } from '../../domain/tunings';
 import type { NotationSystem } from '../../domain/notes';
@@ -82,6 +82,15 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
   const [showSpectrum, setShowSpectrum] = useState(false);
 
   const stableTimerRef = useRef<number | null>(null);
+  const cancelAutoAdvance = useCallback(() => {
+    if (stableTimerRef.current === null) return;
+    clearTimeout(stableTimerRef.current);
+    stableTimerRef.current = null;
+  }, []);
+
+  // После смены режима или ручной цели отложенный шаг устаревает.
+  useLayoutEffect(cancelAutoAdvance, [autoAdvance, lockedStringIndex, cancelAutoAdvance]);
+
   const smootherRef = useRef(new MedianSmoother());
   const holdRef = useRef(new InTuneHold());
   const soundDecayTimerRef = useRef<number | null>(null);
@@ -118,11 +127,8 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
     setIsSoundActive(false);
     smootherRef.current.reset();
     holdRef.current.reset();
-    if (stableTimerRef.current) {
-      clearTimeout(stableTimerRef.current);
-      stableTimerRef.current = null;
-    }
-  }, [tuningResetKey]);
+    cancelAutoAdvance();
+  }, [tuningResetKey, cancelAutoAdvance]);
 
   // Интеллектуальный подбор струны
   const findBestString = useCallback((freq: number, curTuning: Tuning, curA4: number, lockedIdx: number | null): StringSpec => {
@@ -176,8 +182,7 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
         a4: curA4,
         inTuneThreshold: curThreshold,
         lockedStringIndex: curLockedIdx,
-        autoAdvance: curAutoAdvance,
-        onSelectString: curOnSelect
+        autoAdvance: curAutoAdvance
       } = latestConfigRef.current;
 
       // Медиана по последним кадрам: выброс на атаке щипка или одиночная октавная
@@ -215,28 +220,39 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
         }
       }
 
-      if (hold.stable && currentIdx !== -1) {
-        // Автопереход к следующей струне в режиме мастера
-        if (curAutoAdvance && !stableTimerRef.current) {
-          stableTimerRef.current = window.setTimeout(() => {
-            if (currentIdx < curTuning.strings.length - 1) {
-              curOnSelect(currentIdx + 1);
-            }
-            stableTimerRef.current = null;
-          }, AUTO_ADVANCE_AFTER_STABLE_MS);
-        }
-      } else if (!inTune && stableTimerRef.current) {
-        clearTimeout(stableTimerRef.current);
-        stableTimerRef.current = null;
+      // Тюнер может распознать другую струну даже при ручном приоритете.
+      // Для автошага в этом случае ждём устойчивый тон выбранной струны.
+      const canAdvance =
+        curAutoAdvance &&
+        hold.stable &&
+        currentIdx >= 0 &&
+        currentIdx + 1 < curTuning.strings.length &&
+        (curLockedIdx === null || curLockedIdx === currentIdx);
+      if (!canAdvance) {
+        cancelAutoAdvance();
+        return;
       }
+      if (stableTimerRef.current !== null) return;
+
+      stableTimerRef.current = window.setTimeout(() => {
+        stableTimerRef.current = null;
+        const config = latestConfigRef.current;
+        if (
+          !config.autoAdvance ||
+          config.lockedStringIndex !== curLockedIdx ||
+          config.tuning !== curTuning ||
+          config.a4 !== curA4
+        ) return;
+        config.onSelectString(currentIdx + 1);
+      }, AUTO_ADVANCE_AFTER_STABLE_MS);
     });
 
     return () => {
       unsubscribe();
-      if (stableTimerRef.current) clearTimeout(stableTimerRef.current);
+      cancelAutoAdvance();
       if (soundDecayTimerRef.current) clearTimeout(soundDecayTimerRef.current);
     };
-  }, [findBestString, latestConfigRef]);
+  }, [findBestString, latestConfigRef, cancelAutoAdvance]);
 
   const [isPlayingSample, setIsPlayingSample] = useState(false);
   const timeouts = useTimeouts();
