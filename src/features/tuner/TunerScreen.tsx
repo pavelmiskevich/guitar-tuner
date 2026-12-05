@@ -249,7 +249,7 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
 
     return () => {
       unsubscribe();
-      cancelAutoAdvance();
+      if (stableTimerRef.current) clearTimeout(stableTimerRef.current);
       if (soundDecayTimerRef.current) clearTimeout(soundDecayTimerRef.current);
     };
   }, [findBestString, latestConfigRef, cancelAutoAdvance]);
