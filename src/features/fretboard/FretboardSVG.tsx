@@ -66,8 +66,9 @@ export const FretboardSVG: React.FC<FretboardSVGProps> = ({
   const nutWidth = fromFret === 0 ? 14 : 0;
   const playableWidth = width - nutWidth - 24;
 
-  // Рассчитываем физически корректные координаты ладов
-  const relativeFretPositions = getFretRelativePositions(fromFret, toFret);
+  // Для обрезанного грифа край проходит по разделителю перед первым видимым ладом.
+  const firstBoundaryFret = Math.max(0, fromFret - 1);
+  const relativeFretPositions = getFretRelativePositions(firstBoundaryFret, toFret);
 
   const getStringY = (strIndex: number) => {
     // 0 = 6-я струна (сверху в горизонтальном виде)
@@ -77,9 +78,9 @@ export const FretboardSVG: React.FC<FretboardSVGProps> = ({
   };
 
   const getFretX = (fretNum: number) => {
-    // Лады ниже диапазона прижаты к краю, с которого гриф начинается: у левши — к правому.
-    if (fretNum < fromFret) return leftHanded ? width : 0;
-    const relIdx = fretNum - fromFret;
+    // Разделители за видимой областью прижаты к началу грифа.
+    if (fretNum < firstBoundaryFret) return leftHanded ? width : 0;
+    const relIdx = fretNum - firstBoundaryFret;
     const relPos = relativeFretPositions[relIdx] || 0;
     let posX = nutWidth + relPos * playableWidth;
     if (leftHanded) {
@@ -108,9 +109,7 @@ export const FretboardSVG: React.FC<FretboardSVGProps> = ({
   // не получают.
   const keyBounds = {
     numStrings,
-    // Без верхнего порожка лад начала диапазона приходится на край грифа
-    // и ячейки не имеет — первая видимая ячейка следующая.
-    minFret: Math.max(fromFret === 0 ? 0 : fromFret + 1, capo ?? 0),
+    minFret: Math.max(fromFret, capo ?? 0),
     maxFret: toFret,
     leftHanded
   };
