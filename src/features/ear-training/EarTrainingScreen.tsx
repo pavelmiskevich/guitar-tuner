@@ -110,7 +110,7 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
     setIsAnswered(true);
     setTotalAttempts(prev => prev + 1);
 
-    const isCorrect = index === question.correctIndex;
+    const isCorrect = question.correctIndices.includes(index);
     if (isCorrect) {
       setScore(prev => prev + 1);
       const newStreak = streak + 1;
@@ -208,11 +208,13 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
     generateNewQuestion();
   };
 
+  const isCorrectAnswer = question !== null && selectedOption !== null && question.correctIndices.includes(selectedOption);
+
   // Итог ответа для скринридера (#11): карточка с разбором появляется вместе
   // с текстом, и без постоянной live-области её бы не озвучили.
   const feedbackAnnouncement =
     isAnswered && question
-      ? `${selectedOption === question.correctIndex ? 'Правильно!' : 'Не совсем точно.'} ${question.explanation}`
+      ? `${isCorrectAnswer ? 'Правильно!' : 'Не совсем точно.'} ${question.explanation}`
       : '';
 
   const accuracy = totalAttempts > 0 ? Math.round((score / totalAttempts) * 100) : 100;
@@ -322,10 +324,10 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
       {question && (
         <div className="ear-answers">
           {question.options.map((opt, idx) => {
-            const isCorrect = idx === question.correctIndex;
+            const isCorrect = question.correctIndices.includes(idx);
             const isChosen = idx === selectedOption;
 
-            // После ответа верный вариант — зелёный, выбранный неверный — красный.
+            // После ответа верные варианты — зелёные, выбранный неверный — красный.
             let answerClass = 'ear-answer';
             if (isAnswered) {
               if (isCorrect) answerClass += ' ear-answer--correct';
@@ -355,17 +357,17 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
       {/* Пояснение и кнопка «Следующий вопрос» */}
       {isAnswered && question && (
         <div
-          className={`banner ear-feedback ${selectedOption === question.correctIndex ? 'ok' : 'err'}`}
+          className={`banner ear-feedback ${isCorrectAnswer ? 'ok' : 'err'}`}
           data-testid="et-feedback"
         >
           <div className="ear-feedback-body">
-            {selectedOption === question.correctIndex ? (
+            {isCorrectAnswer ? (
               <Sparkles size={22} color="var(--sig-in)" />
             ) : (
               <HelpCircle size={22} color="var(--sig-off)" />
             )}
             <div>
-              <b>{selectedOption === question.correctIndex ? 'Правильно! Отличный слух!' : 'Не совсем точно'}</b>
+              <b>{isCorrectAnswer ? 'Правильно! Отличный слух!' : 'Не совсем точно'}</b>
               <span>{question.explanation}</span>
             </div>
           </div>
