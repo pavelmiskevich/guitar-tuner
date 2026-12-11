@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { generateEarQuestion, shuffle, NOTE_MAX_FRET, QUALITY_OPTIONS } from '../src/domain/earTraining';
 import type { Random } from '../src/domain/earTraining';
-import { TUNING_PRESETS } from '../src/domain/tunings';
+import { createStringsFromMidi, TUNING_PRESETS } from '../src/domain/tunings';
 import { frequencyToMidi } from '../src/domain/notes';
 
 const tuning = (id: string) => TUNING_PRESETS.find(t => t.id === id)!;
@@ -49,7 +49,7 @@ describe('generateEarQuestion: нота', () => {
     for (let i = 0; i < 200; i++) {
       const q = generateEarQuestion('note', tuning('standard-e'), 'english', 440, random);
       expect(new Set(q.options).size).toBe(4);
-      expect(q.options[q.correctIndex]).toBe(q.targetLabel.split(' ')[0]);
+      expect(q.correctIndices.map(index => q.options[index])).toEqual([q.targetLabel.split(' ')[0]]);
       expect(Math.round(frequencyToMidi(q.notesToPlay[0].freq, 440))).toBe(q.targetMidi);
     }
   });
@@ -73,13 +73,32 @@ describe('generateEarQuestion: нота', () => {
 });
 
 describe('generateEarQuestion: струна', () => {
+  const twelveString = tuning('12-string-std');
+  const custom = {
+    ...tuning('standard-e'),
+    id: 'custom-unison',
+    strings: createStringsFromMidi([40, 59, 64, 59]),
+  };
+
+  it.each([
+    { name: 'пара B3', tuning: twelveString, target: 9, correct: [8, 9] },
+    { name: 'пара E4', tuning: twelveString, target: 11, correct: [10, 11] },
+    { name: 'E2 и струны в других октавах', tuning: twelveString, target: 0, correct: [0] },
+    { name: 'несоседний унисон в своём строе', tuning: custom, target: 3, correct: [1, 3] },
+  ])('$name: правильны все струны той же высоты', ({ tuning, target, correct }) => {
+    const random = () => (target + 0.5) / tuning.strings.length;
+    const q = generateEarQuestion('string', tuning, 'english', 440, random);
+    expect(q.targetMidi).toBe(tuning.strings[target].open.midi);
+    expect(q.correctIndices).toEqual(correct);
+  });
+
   it('варианты — все струны строя, правильный — звучащая открытая струна', () => {
     const random = seeded(6);
     const t = tuning('7-string-b');
     for (let i = 0; i < 50; i++) {
       const q = generateEarQuestion('string', t, 'english', 440, random);
       expect(q.options).toHaveLength(7);
-      expect(q.targetMidi).toBe(t.strings[q.correctIndex].open.midi);
+      expect(q.correctIndices.map(index => t.strings[index].open.midi)).toEqual([q.targetMidi]);
     }
   });
 });
@@ -93,9 +112,11 @@ describe('generateEarQuestion: мажор / минор', () => {
       for (let i = 0; i < 60; i++) {
         const q = generateEarQuestion('chord_quality', tuning(id), 'english', 440, random);
         expect(q.options).toEqual(QUALITY_OPTIONS);
-        seen.add(q.correctIndex);
         const quality = triadQuality(q.notesToPlay.map(n => n.freq));
-        expect(quality, `${q.targetLabel}`).toBe(q.correctIndex === 0 ? 'maj' : 'min');
+        expect(q.correctIndices).toHaveLength(1);
+        const [correctIndex] = q.correctIndices;
+        expect(quality, q.targetLabel).toBe(correctIndex === 0 ? 'maj' : 'min');
+        seen.add(correctIndex);
       }
       // За 60 вопросов встречаются оба наклонения.
       expect(seen).toEqual(new Set([0, 1]));
