@@ -1,5 +1,8 @@
 import type { PitchEstimate } from './dsp';
 import { ANALYSIS_LENGTH, PitchDetector, decimate, decimationFactor } from './dsp';
+import { CAPTURE_LENGTH, CAPTURE_REFERENCE_RATE, ExtendedStrumCapture } from './extendedStrumCapture';
+
+export { CAPTURE_LENGTH };
 
 /**
  * Состояния движка.
@@ -74,13 +77,6 @@ const ANALYSIS_INTERVAL_MS = 1000 / ANALYSIS_FPS;
  */
 export const BACKGROUND_RELEASE_MS = 60_000;
 
-/**
- * Сколько отсчётов держит анализатор захвата для проверки аккорда по удару (#4):
- * предел Web Audio, ~0,68 с на 48 кГц. Спектр по такому окну различает
- * основные тоны соседних струн, а спектр основного анализатора (~0,17 с) — нет.
- */
-export const CAPTURE_LENGTH = 32768;
-
 /** Сырой сигнал: обработка речи (AGC/NS/AEC) искажает тон и атаку струны. */
 const RAW_AUDIO_CONSTRAINTS: MediaStreamConstraints = {
   audio: {
@@ -127,6 +123,7 @@ export class AudioEngine {
   private analyserNode: AnalyserNode | null = null;
   private captureAnalyser: AnalyserNode | null = null;
   private captureBuffer = new Float32Array(CAPTURE_LENGTH);
+  private extendedCapture: ExtendedStrumCapture | null = null;
   private detector: PitchDetector;
   private pitchRange: PitchRange = DEFAULT_PITCH_RANGE;
   /** Во сколько раз прореживается вход: при 96/192 кГц кадр остаётся ~85 мс. */
@@ -294,6 +291,7 @@ export class AudioEngine {
     // устаревшем запуске их освобождает сама попытка, а не stop().
     let ctx: AudioContext | null = null;
     let stream: MediaStream | null = null;
+    let extendedCapture: ExtendedStrumCapture | null = null;
 
     try {
       const mediaDevices = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
@@ -335,17 +333,28 @@ export class AudioEngine {
       analyserNode.fftSize = Math.min(32768, ANALYSIS_LENGTH * 2 * decimation);
       analyserNode.smoothingTimeConstant = 0.05;
       sourceNode.connect(analyserNode);
-      // Отдельный анализатор с самым длинным окном — только для захвата удара.
-      // БПФ он не считает, пока у него не просят спектр: это просто кольцевой буфер.
-      const captureAnalyser = ctx.createAnalyser();
-      captureAnalyser.fftSize = CAPTURE_LENGTH;
-      sourceNode.connect(captureAnalyser);
+      // На высокой частоте предел fftSize уже не вмещает полное окно удара.
+      if (sampleRate > CAPTURE_REFERENCE_RATE) {
+        extendedCapture = await ExtendedStrumCapture.connect(ctx, sourceNode);
+      }
+      if (session !== this.session) {
+        extendedCapture?.dispose();
+        releaseStream(stream);
+        closeContext(ctx);
+        return;
+      }
+      const captureAnalyser = extendedCapture ? null : ctx.createAnalyser();
+      if (captureAnalyser) {
+        captureAnalyser.fftSize = CAPTURE_LENGTH;
+        sourceNode.connect(captureAnalyser);
+      }
 
       this.audioContext = ctx;
       this.mediaStream = stream;
       this.sourceNode = sourceNode;
       this.analyserNode = analyserNode;
       this.captureAnalyser = captureAnalyser;
+      this.extendedCapture = extendedCapture;
       this.decimation = decimation;
       this.detector = new PitchDetector(sampleRate / decimation, ANALYSIS_LENGTH);
       this.timeDataArray = new Float32Array(analyserNode.fftSize);
@@ -358,6 +367,7 @@ export class AudioEngine {
       // Раньше уже созданный контекст и полученный поток при ошибке не
       // освобождались: контекст висел до закрытия вкладки, микрофон оставался занят.
       if (this.audioContext === ctx) this.releaseCapture();
+      else extendedCapture?.dispose();
       releaseStream(stream);
       closeContext(ctx);
 
@@ -538,17 +548,18 @@ export class AudioEngine {
 
   /** Длительность окна захвата при текущей частоте дискретизации, мс. */
   public getCaptureWindowMs(): number {
-    return (CAPTURE_LENGTH / this.getSampleRate()) * 1000;
+    return this.extendedCapture?.windowMs ?? CAPTURE_LENGTH / this.getSampleRate() * 1000;
   }
 
   /**
-   * Последние CAPTURE_LENGTH отсчётов сырого сигнала — для проверки аккорда по
-   * удару (#4). Пока звучит собственный эталон, возвращает null, как и цикл
-   * анализа: иначе разбирался бы звук синтезатора вместо гитары.
+   * Последнее полное окно для проверки аккорда по удару (#4, #74).
+   * Пока звучит собственный эталон, возвращает null, как и цикл анализа.
    */
   public getRecentSamples(): { samples: Float32Array; sampleRate: number } | null {
-    if (!this.captureAnalyser || this.status.state !== 'running') return null;
-    if (this.isSuppressed()) return null;
+    if (this.status.state !== 'running' || this.isSuppressed()) return null;
+    if (this.extendedCapture) return this.extendedCapture.read();
+    if (!this.captureAnalyser) return null;
+
     this.captureAnalyser.getFloatTimeDomainData(this.captureBuffer);
     return {
       samples: new Float32Array(this.captureBuffer),
@@ -583,6 +594,8 @@ export class AudioEngine {
       this.captureAnalyser.disconnect();
       this.captureAnalyser = null;
     }
+    this.extendedCapture?.dispose();
+    this.extendedCapture = null;
 
     releaseStream(this.mediaStream);
     this.mediaStream = null;
