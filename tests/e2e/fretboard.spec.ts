@@ -128,6 +128,26 @@ test.describe('гриф', () => {
     await expect(page.getByTestId('header-subtitle')).toContainText('Drop C');
   });
 
+  test('пользовательский строй из ссылки сохраняет инструмент и прежний выбор получателя (#79)', async ({ page }) => {
+    const subtitle = page.getByTestId('header-subtitle');
+    const storedTuning = () => page.evaluate(() => localStorage.getItem('gt_tuning'));
+    await expect(subtitle).toContainText('Standard E');
+    await expect.poll(storedTuning).toBe('standard-e');
+
+    // Query меняет документ: проверяем обычное открытие ссылки, а не только hashchange.
+    await page.goto('/?source=share#tab=fretboard&mode=explore&tuning=custom-review&strings=67.60.64.69&inst=guitar&frets=0.0.0.0');
+
+    await expect(subtitle).toContainText('Строй из ссылки');
+    await expect(page).toHaveURL(/[&#]inst=guitar(?:&|$)/);
+    const highlighted = page.getByTestId('fretboard-svg').locator('[data-highlighted="true"]');
+    await expect(highlighted).toHaveCount(4);
+    await expect.poll(storedTuning).toBe('standard-e');
+
+    await page.goto('/');
+    await expect(subtitle).toContainText('Standard E');
+    await expect(page.getByTestId('tuning-select')).toHaveValue('standard-e');
+  });
+
   test('ссылка восстанавливает аппликатуру аккорда', async ({ page }) => {
     await page.goto('/#tab=fretboard&mode=chords&root=C&voicing=c-open');
     await page.reload();
