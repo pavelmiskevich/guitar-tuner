@@ -56,6 +56,21 @@ class FakeAnalyser {
   disconnect(): void {}
 }
 
+class FakeAudioWorkletNode {
+  static instances: FakeAudioWorkletNode[] = [];
+  readonly options: AudioWorkletNodeOptions;
+  readonly port = {
+    onmessage: null as ((event: { data: Float32Array }) => void) | null,
+    close: vi.fn()
+  };
+  readonly disconnect = vi.fn();
+
+  constructor(_context: FakeAudioContext, _name: string, options: AudioWorkletNodeOptions) {
+    this.options = options;
+    FakeAudioWorkletNode.instances.push(this);
+  }
+}
+
 class FakeAudioContext extends EventTarget {
   static instances: FakeAudioContext[] = [];
   /** Сбой при создании графа — для проверки освобождения ресурсов. */
@@ -67,6 +82,7 @@ class FakeAudioContext extends EventTarget {
   readonly sampleRate = FakeAudioContext.sampleRate;
   /** Старые Safari меняют состояние, не присылая `statechange`. */
   silentStateChanges = false;
+  readonly audioWorklet = { addModule: vi.fn(async () => {}) };
   readonly analysers: FakeAnalyser[] = [];
   suspendCalls = 0;
 
@@ -168,6 +184,8 @@ beforeEach(() => {
   FakeAudioContext.instances = [];
   FakeAudioContext.failSourceCreation = false;
   FakeAudioContext.sampleRate = 48000;
+  FakeAudioWorkletNode.instances = [];
+  vi.stubGlobal('AudioWorkletNode', FakeAudioWorkletNode);
   getUserMedia = vi.fn(async () => new FakeStream());
   fakeDocument = Object.assign(new EventTarget(), { hidden: false });
 
@@ -665,5 +683,31 @@ describe('AudioEngine: окно анализатора при прорежива
     expect(fftSize).toBeGreaterThanOrEqual(ANALYSIS_LENGTH * 2);
     expect(fftSize).toBeLessThanOrEqual(32768);
     engine.stop();
+  });
+});
+
+describe('AudioEngine: захват удара при высокой частоте дискретизации (#74)', () => {
+  it.each([
+    { sampleRate: 88_200, factor: 2 },
+    { sampleRate: 96_000, factor: 2 },
+    { sampleRate: 192_000, factor: 4 },
+  ])('при $sampleRate Гц сохраняет последнее полное окно без разрывов (#74)', async ({ sampleRate, factor }) => {
+    FakeAudioContext.sampleRate = sampleRate;
+    const engine = new AudioEngine();
+    await engine.start();
+    const [node] = FakeAudioWorkletNode.instances;
+    expect(node.options.processorOptions).toEqual({ factor });
+    expect(engine.getRecentSamples()).toBeNull();
+    const outputRate = sampleRate / factor;
+    const windowLength = Math.round(CAPTURE_LENGTH * outputRate / 48_000);
+    expect(engine.getCaptureWindowMs()).toBeCloseTo(windowLength / outputRate * 1000, 6);
+
+    const input = Float32Array.from({ length: CAPTURE_LENGTH + 1024 }, (_, index) => index);
+    for (let offset = 0; offset < input.length; offset += 1024) {
+      node.port.onmessage?.({ data: input.subarray(offset, offset + 1024) });
+    }
+    expect(engine.getRecentSamples()).toEqual({ samples: input.slice(-windowLength), sampleRate: outputRate });
+    engine.stop();
+    expect(node.port.close).toHaveBeenCalledOnce();
   });
 });
