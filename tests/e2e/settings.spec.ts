@@ -1,5 +1,19 @@
+import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures/test-base';
 import { centsOff } from './fixtures/notes';
+
+async function failNextCustomTuningWrite(page: Page, errorName: 'QuotaExceededError' | 'SecurityError') {
+  await page.evaluate((name) => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'gt_custom_tunings') {
+        Storage.prototype.setItem = setItem;
+        throw new DOMException('Запись строя отклонена', name);
+      }
+      setItem.call(this, key, value);
+    };
+  }, errorName);
+}
 
 test.describe('настройки', () => {
   test.beforeEach(async ({ page }) => {
@@ -119,6 +133,64 @@ test.describe('настройки', () => {
     await expect(page.getByTestId('header-subtitle')).toContainText('Standard E');
     const options = await page.getByTestId('tuning-select').locator('option').allTextContents();
     expect(options).not.toContain('Временный строй');
+  });
+
+  test('при отказе записи сохраняет введённый строй для повторной попытки (#78)', async ({ page }) => {
+    const name = page.getByTestId('custom-tuning-name');
+    const save = page.getByTestId('custom-tuning-save');
+    const count = page.getByRole('button', { name: '4 струны' });
+    const note = page.getByRole('combobox', { name: 'Нота 4-й струны' });
+    const octave = page.getByRole('combobox', { name: 'Октава 4-й струны' });
+
+    await page.getByTestId('custom-tuning-create').click();
+    await name.fill('Мой строй');
+    await count.click();
+    await note.selectOption('D');
+    await octave.selectOption('1');
+    await failNextCustomTuningWrite(page, 'QuotaExceededError');
+    await save.click();
+
+    await expect(name).toHaveValue('Мой строй');
+    await expect(count).toHaveAttribute('aria-pressed', 'true');
+    await expect(note).toHaveValue('D');
+    await expect(octave).toHaveValue('1');
+    await expect(page.getByRole('alert')).toContainText('Не удалось сохранить строй');
+    await expect(page.getByTestId('header-subtitle')).toContainText('Standard E');
+
+    await save.click();
+    await expect(name).toHaveCount(0);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await page.getByTestId('settings-close').click();
+    await page.reload();
+
+    await expect(page.getByTestId('header-subtitle')).toContainText('Мой строй');
+    await expect(page.getByTestId('string-chip-4')).toContainText('D1');
+  });
+
+  test('при отказе удаления оставляет активный пользовательский строй (#78)', async ({ page }) => {
+    const subtitle = page.getByTestId('header-subtitle');
+    const remove = page.getByTestId('custom-tuning-delete');
+
+    await page.getByTestId('custom-tuning-create').click();
+    await page.getByTestId('custom-tuning-name').fill('Мой строй');
+    await page.getByTestId('custom-tuning-save').click();
+    await expect(subtitle).toContainText('Мой строй');
+
+    await failNextCustomTuningWrite(page, 'SecurityError');
+    await remove.click();
+
+    await expect(subtitle).toContainText('Мой строй');
+    await expect(remove).toBeVisible();
+    await expect(page.getByRole('alert')).toContainText('Не удалось удалить строй');
+
+    await remove.click();
+    await expect(remove).toHaveCount(0);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await page.getByTestId('settings-close').click();
+    await page.reload();
+
+    await expect(subtitle).toContainText('Standard E');
+    await expect(page.getByTestId('tuning-select').getByRole('option', { name: 'Мой строй' })).toHaveCount(0);
   });
 
   test('настройки переживают перезагрузку', async ({ page }) => {
