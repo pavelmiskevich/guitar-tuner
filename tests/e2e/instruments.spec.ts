@@ -45,6 +45,38 @@ test.describe('аккорды для разных инструментов', () 
     await expect(page.getByTestId('cc-string-4')).toContainText('лад 2');
   });
 
+  test('свой семиструнный строй сохраняет библиотеку аккордов после перезагрузки (#85)', async ({ page }) => {
+    await openChordCheck(page, '7-string-b');
+    const options = page.locator('[data-testid^="cc-voicing-"]');
+    const readIds = () => options.evaluateAll(elements => elements.map(element => element.getAttribute('data-testid')));
+    const presetIds = await readIds();
+    expect(presetIds).toContain('cc-voicing-am-open');
+
+    const tuningName = 'Моя семиструнная гитара';
+    await page.getByTestId('settings-open').click();
+    await page.getByTestId('custom-tuning-create').click();
+    await page.getByTestId('custom-tuning-name').fill(tuningName);
+    await page.getByRole('button', { name: '7 струн', exact: true }).click();
+    const openNotes = [['B', '1'], ['E', '2'], ['A', '2'], ['D', '3'], ['G', '3'], ['B', '3'], ['E', '4']];
+    for (const [index, [note, octave]] of openNotes.entries()) {
+      const stringNumber = openNotes.length - index;
+      await page.getByRole('combobox', { name: `Нота ${stringNumber}-й струны`, exact: true }).selectOption(note);
+      await page.getByRole('combobox', { name: `Октава ${stringNumber}-й струны`, exact: true }).selectOption(octave);
+    }
+    await page.getByTestId('custom-tuning-save').click();
+    await page.getByTestId('settings-close').click();
+    await expect(page.getByTestId('header-subtitle')).toContainText(tuningName);
+    expect(await readIds()).toEqual(presetIds);
+
+    // Убираем пресет из ссылки, чтобы приложение при загрузке прочитало сохранённый строй.
+    await page.goto('/#tab=chord-check');
+    await page.reload();
+    await expect(page.getByTestId('header-subtitle')).toContainText(tuningName);
+    expect(await readIds()).toEqual(presetIds);
+    await page.getByTestId('cc-voicing-am-open').click();
+    await expect(page.getByTestId('cc-status-7')).toContainText('Глушится');
+  });
+
   test('в D Standard форма Am подписана тем, что звучит, — Gm', async ({ page }) => {
     await openChordCheck(page, 'd-standard');
 
