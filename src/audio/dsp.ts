@@ -180,20 +180,20 @@ export class PitchDetector {
 
     const peaks = this.peakTaus;
     this.peakCount = 0;
-    let isPositive = false;
+    // Начальная положительная область относится к нулевой задержке.
+    // Её конец ищем от начала NSDF: первая область с периодом сигнала
+    // может начаться раньше minTau, а её пик — уже внутри диапазона.
+    let firstNonPositiveTau = 1;
+    while (firstNonPositiveTau < maxTau && this.nsdfBuffer[firstNonPositiveTau] > 0) {
+      firstNonPositiveTau++;
+    }
 
-    for (let tau = minTau; tau < maxTau; tau++) {
+    for (let tau = Math.max(minTau, firstNonPositiveTau + 1); tau < maxTau; tau++) {
       const val = this.nsdfBuffer[tau];
       const prev = this.nsdfBuffer[tau - 1];
       const next = this.nsdfBuffer[tau + 1];
 
-      if (!isPositive && val > 0 && prev <= 0) {
-        isPositive = true;
-      } else if (isPositive && val < 0 && prev >= 0) {
-        isPositive = false;
-      }
-
-      if (isPositive && val > prev && val >= next && val > 0) {
+      if (val > 0 && val > prev && val >= next) {
         peaks[this.peakCount++] = tau;
       }
     }
