@@ -6,6 +6,21 @@ async function startMic(page: import('@playwright/test').Page) {
   await expect(page.getByTestId('mic-status')).toBeVisible();
 }
 
+/** Доводим шестую струну до подтверждения, удерживая 800-мс автошаг на паузе. */
+async function queueMasterStep(page: import('@playwright/test').Page) {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+  await startMic(page);
+  await page.getByTestId('master-mode').check();
+  await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('E2'));
+
+  const sixthString = page.getByTestId('string-chip-6');
+  await expect.poll(async () => {
+    await page.clock.runFor(100);
+    return sixthString.getAttribute('data-state');
+  }, { timeout: 8_000 }).toBe('done');
+}
+
 test.describe('тюнер', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
@@ -109,6 +124,32 @@ test.describe('тюнер', () => {
     await expect(page.getByTestId('string-chip-5')).toHaveAttribute('data-state', 'active', {
       timeout: 10_000,
     });
+  });
+
+  test('выключение мастера сохраняет выбор после задержки автошага (#80)', async ({ page }) => {
+    await queueMasterStep(page);
+    const master = page.getByTestId('master-mode');
+    await master.uncheck();
+
+    await page.clock.runFor(1_000);
+
+    await expect(master).not.toBeChecked();
+    await expect(page.getByText('Автоопределение струны: активно')).toBeVisible();
+  });
+
+  test('ручной выбор сохраняется после задержки автошага (#80)', async ({ page }) => {
+    await queueMasterStep(page);
+    const secondString = page.getByTestId('string-chip-2');
+    await secondString.click();
+    await expect(secondString).toHaveAttribute('aria-pressed', 'true');
+
+    await page.clock.runFor(1_000);
+    await expect(secondString).toHaveAttribute('aria-pressed', 'true');
+
+    // После эталона старая E2 снова приходит с микрофона. Её кадры тоже
+    // не должны перебивать приоритет второй струны отложенным переходом.
+    await page.clock.runFor(4_500);
+    await expect(secondString).toHaveAttribute('aria-pressed', 'true');
   });
 
   test('учитывает эталон A4 = 432 Гц', async ({ page }) => {
