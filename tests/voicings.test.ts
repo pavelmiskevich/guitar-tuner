@@ -112,6 +112,20 @@ describe('Аппликатуры под строй (#5)', () => {
     expect(am.name).toBe('Am (Минор)');
   });
 
+  it('пользовательская семиструнка получает аппликатуры пресета с теми же нотами (#85)', () => {
+    const preset = byId('7-string-b');
+    const custom: Tuning = {
+      ...preset,
+      id: 'custom-seven-string',
+      instrument: 'guitar',
+      isCustom: true
+    };
+    const presetIds = getVoicingsForTuning(preset).map(v => v.id);
+    expect(presetIds).toContain('am-open');
+    expect(getVoicingsForTuning(custom).map(v => v.id)).toEqual(presetIds);
+    expect(voicingLibraryKind(custom)).toBe('guitar');
+  });
+
   it('на 12-струнной лад повторяется на обеих струнах хора', () => {
     const tuning = byId('12-string-std');
     const am = voicing(tuning, 'am-open')!;

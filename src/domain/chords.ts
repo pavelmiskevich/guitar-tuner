@@ -339,7 +339,8 @@ function libraryLayout(tuning: Tuning): LibraryLayout | null {
   if (tuning.instrument === 'guitar' && n === 6) {
     return { kind: 'guitar', reference: GUITAR_REFERENCE, library: COMMON_VOICINGS, groups: single(6) };
   }
-  if (tuning.instrument === 'guitar7' && n === 7) {
+  if (n === 7 && (tuning.instrument === 'guitar7' || tuning.instrument === 'guitar')) {
+    // Пользовательские семиструнные строи сохраняются с типом guitar.
     // Седьмая (самая низкая) струна в аккордах шестиструнной гитары глушится.
     return { kind: 'guitar', reference: GUITAR_REFERENCE, library: COMMON_VOICINGS, groups: single(6, 1) };
   }
