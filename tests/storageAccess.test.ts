@@ -92,6 +92,56 @@ describe('Хранилище доступно', () => {
   });
 });
 
+describe('Изменение пользовательских строёв (#104)', () => {
+  const first = { ...DEFAULT_TUNING, id: 'first', isCustom: true };
+  const second = { ...first, id: 'second' };
+  const third = { ...first, id: 'third' };
+  const key = STORAGE_KEYS.customTunings;
+
+  it.each([
+    { action: 'удаление', change: () => deleteCustomTuning(first.id), expected: [second] },
+    { action: 'добавление', change: () => saveCustomTuning(third), expected: [first, second, third] }
+  ])('$action после сбоя чтения требует повтора и сохраняет остальные строи', ({ change, expected }) => {
+    const original = JSON.stringify([first, second]);
+    const storage = memoryStorage({ [key]: original });
+    vi.stubGlobal('localStorage', storage);
+    const write = vi.spyOn(storage, 'setItem');
+    vi.spyOn(storage, 'getItem').mockImplementationOnce(() => {
+      throw new DOMException('denied', 'SecurityError');
+    });
+
+    expect(change()).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+    expect(storage.getItem(key)).toBe(original);
+
+    expect(change()).toBe(true);
+    expect(loadSavedCustomTunings()).toEqual(expected);
+  });
+
+  it.each(['', '[', 'null', '{}'])('не перезаписывает повреждённый список %j', raw => {
+    const storage = memoryStorage({ [key]: raw });
+    vi.stubGlobal('localStorage', storage);
+    const write = vi.spyOn(storage, 'setItem');
+
+    expect(loadSavedCustomTunings()).toEqual([]);
+    expect(saveCustomTuning(third)).toBe(false);
+    expect(deleteCustomTuning(first.id)).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+    expect(storage.getItem(key)).toBe(raw);
+  });
+
+  it('скрывает нераспознанную запись, но сохраняет её при изменении соседних строёв', () => {
+    const unknown = { id: 'unknown' };
+    const storage = memoryStorage({ [key]: JSON.stringify([first, unknown]) });
+    vi.stubGlobal('localStorage', storage);
+
+    expect(loadSavedCustomTunings()).toEqual([first]);
+    expect(saveCustomTuning(second)).toBe(true);
+    expect(deleteCustomTuning(first.id)).toBe(true);
+    expect(storage.getItem(key)).toBe(JSON.stringify([unknown, second]));
+  });
+});
+
 describe('Миграция ключей хранилища', () => {
   it('переносит старые ключи под общий префикс и ставит версию', () => {
     const storage = memoryStorage({

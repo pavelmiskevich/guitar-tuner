@@ -132,3 +132,67 @@ test.describe('настройки', () => {
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'day');
   });
 });
+
+test.describe('разовый сбой чтения строёв (#104)', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/');
+    await page.getByTestId('settings-open').click();
+    for (const name of ['Первый', 'Второй']) {
+      await page.getByTestId('custom-tuning-create').click();
+      await page.getByTestId('custom-tuning-name').fill(name);
+      await page.getByTestId('custom-tuning-save').click();
+    }
+    await expect(page.getByTestId('custom-tuning-delete')).toHaveCount(2);
+    await expect(page.getByTestId('header-subtitle')).toContainText('Второй');
+
+    // Запись доступна. Падает только первое чтение списка перед его изменением.
+    await page.evaluate(() => {
+      const getItem = Storage.prototype.getItem;
+      Storage.prototype.getItem = function (key) {
+        if (key === 'gt_custom_tunings') {
+          Storage.prototype.getItem = getItem;
+          throw new DOMException('Чтение отклонено', 'SecurityError');
+        }
+        return getItem.call(this, key);
+      };
+    });
+  });
+
+  test('при удалении сохраняет активный строй до успешного повтора', async ({ page }) => {
+    const remove = page.getByTestId('custom-tuning-delete');
+    await remove.last().click();
+    await expect(page.getByRole('alert')).toContainText('Не удалось удалить строй');
+    await expect(remove).toHaveCount(2);
+    await expect(page.getByTestId('header-subtitle')).toContainText('Второй');
+
+    await remove.last().click();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByTestId('header-subtitle')).toContainText('Standard E');
+    const options = await page.getByTestId('tuning-select').locator('option').allTextContents();
+    expect(options).toContain('Первый');
+    expect(options).not.toContain('Второй');
+  });
+
+  test('сохраняет черновик и добавляет третий строй при повторе', async ({ page }) => {
+    const name = page.getByTestId('custom-tuning-name');
+    const note = page.getByRole('combobox', { name: 'Нота 6-й струны' });
+    const save = page.getByTestId('custom-tuning-save');
+    await page.getByTestId('custom-tuning-create').click();
+    await name.fill('Третий');
+    await note.selectOption('D');
+    await save.click();
+    await expect(page.getByRole('alert')).toContainText('Не удалось сохранить строй');
+    await expect(name).toHaveValue('Третий');
+    await expect(note).toHaveValue('D');
+    await expect(page.getByTestId('header-subtitle')).toContainText('Второй');
+
+    await save.click();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByTestId('header-subtitle')).toContainText('Третий');
+    await expect(page.getByTestId('string-chip-6')).toContainText('D2');
+    const options = await page.getByTestId('tuning-select').locator('option').allTextContents();
+    expect(options).toEqual(expect.arrayContaining(['Первый', 'Второй', 'Третий']));
+  });
+});
