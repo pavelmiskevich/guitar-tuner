@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
-import { analyzeChordStrum, chordProgress } from '../src/audio/chordAnalyzer';
+import { describe, it, expect, vi } from 'vitest';
+import { analyzeChordStrum, chordProgress, initChordStatuses, evaluateArpeggioNote } from '../src/audio/chordAnalyzer';
+import { measureOctavePair, OctavePairCapture } from '../src/audio/octavePair';
 import { getVoicingExpectedPitches, getVoicingsForTuning } from '../src/domain/chords';
 import type { Voicing } from '../src/domain/chords';
 import { midiToFrequency } from '../src/domain/notes';
@@ -21,6 +22,7 @@ function noise(seed: number): () => number {
 interface SynthOptions {
   /** Отклонение струны (индекс в строе) в центах. */
   detune?: Record<number, number>;
+  gain?: Record<number, number>;
   /** Струны, которые не прозвучали. */
   silent?: number[];
   /** Негармоничность: как в модели строя (true) или идеальные гармоники (false). */
@@ -40,7 +42,7 @@ function strum(voicing: Voicing, tuning: Tuning, opts: SynthOptions = {}): Float
       const f = h * f0 * Math.sqrt(1 + b * h * h);
       if (f > SR / 2) break;
       const w = (2 * Math.PI * f) / SR;
-      const amp = 0.05 / h;
+      const amp = (opts.gain?.[idx] ?? 1) * 0.05 / h;
       const decay = 1.5 + 0.4 * h; // верхние партиалы гаснут быстрее
       const phase = idx * 0.7 + h;
       for (let i = 0; i < LENGTH; i++) {
@@ -63,6 +65,70 @@ const voicing = (tuning: Tuning, id: string) => {
 };
 
 const byId = (id: string) => TUNING_PRESETS.find(t => t.id === id)!;
+
+describe('Перебор октавной пары (#27)', () => {
+  const tuning = byId('12-string-std');
+  const open = getVoicingsForTuning(tuning)[0];
+
+  function measure(idx: number, opts: SynthOptions) {
+    const silent = tuning.strings.map((_, i) => i).filter(i => i !== idx && i !== idx + 1);
+    const samples = strum(open, tuning, { ...opts, silent });
+    return measureOctavePair(samples, SR, midiToFrequency(tuning.strings[idx].open.midi),
+      tuning.strings[idx + 1].inharmonicityB);
+  }
+
+  it.each([
+    [0, 0, -20, 1], [0, 0, 20, 1], [2, 18, 0, 0.3],
+    [4, -12, 10, 2], [6, 0, -10, 0.5]
+  ])('хор с индекса %i, отклонения %i и %i центов, усиление верхней %f', (idx, low, high, gain) => {
+    const pair = measure(idx, { detune: { [idx]: low, [idx + 1]: high }, gain: { [idx + 1]: gain }, noiseDb: -55 });
+    expect(pair).not.toBeNull();
+    expect(Math.abs(pair!.lowCents - low)).toBeLessThan(1);
+    expect(Math.abs(pair!.highCents - high)).toBeLessThan(2);
+  });
+
+  it('не принимает чётные гармоники одиночной струны за верхнюю', () => {
+    for (const idx of [0, 2, 4, 6]) {
+      expect(measure(idx, { gain: { [idx + 1]: 0 }, detune: { [idx]: 16 }, noiseDb: -55 })).toBeNull();
+      expect(measure(idx, { gain: { [idx]: 0 } })).toBeNull();
+    }
+  });
+
+  it('совпавшие гармоники не подтверждают отдельный замер', () => {
+    expect(measure(0, { inharmonic: false })).toBeNull();
+    expect(measure(0, { inharmonic: false, detune: { 0: -15, 1: -15 } })).toBeNull();
+  });
+
+  it('ждёт полное окно, сохраняет обе оценки между кадрами и сбрасывает их после паузы', () => {
+    const capture = new OctavePairCapture();
+    const samples = strum(open, tuning, { detune: { 1: -20 }, silent: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11] });
+    const source = {
+      getCaptureWindowMs: () => LENGTH / SR * 1000,
+      getRecentSamples: vi.fn(() => ({ samples, sampleRate: SR }))
+    };
+    let statuses = initChordStatuses(open, tuning);
+    const frame = (now: number, idx: number) => {
+      const mono = evaluateArpeggioNote(statuses[idx].targetFreq, open, tuning, statuses);
+      statuses = capture.refine(mono.updatedStatuses, idx, 1 - idx, tuning, 5, now, source);
+    };
+    for (const t of [250, 350, 450, 550, 650]) frame(t, 1);
+    expect(source.getRecentSamples).not.toHaveBeenCalled();
+    frame(700, 1);
+    expect(statuses[0].status).toBe('in-tune');
+    expect(statuses[1].status).toBe('low');
+    frame(750, 1);
+    expect(statuses[1].status).toBe('low');
+    expect(source.getRecentSamples).toHaveBeenCalledTimes(1);
+    frame(1200, 0);
+    expect(statuses[1]).toMatchObject({ status: 'unmeasured', measuredFreq: 0 });
+    expect(source.getRecentSamples).toHaveBeenCalledTimes(1);
+  });
+
+  it('пропускает слишком короткое окно и тишину', () => {
+    expect(measureOctavePair(new Float32Array(4096), SR, 110)).toBeNull();
+    expect(measureOctavePair(new Float32Array(LENGTH), SR, 110)).toBeNull();
+  });
+});
 
 describe('Проверка аккорда по удару (#4)', () => {
   const am = voicing(DEFAULT_TUNING, 'am-open'); // x02210: A2 E3 A3 C4 E4
