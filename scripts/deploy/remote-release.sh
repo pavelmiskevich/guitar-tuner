@@ -6,6 +6,7 @@
 # Пока симлинк не переставлен, сайт отдаёт прежний выпуск — упавшая на любом
 # шаге выкладка ничего не ломает.
 #
+# В stdout возвращается только имя прежнего выпуска (пусто при первой выкладке).
 # Аргументы:
 #   1 — каталог проекта на сервере (<WEBROOT>)
 #   2 — путь к загруженному архиву сборки
@@ -73,7 +74,12 @@ if [ -n "$EXPECTED_SHA" ]; then
   fi
 fi
 
-if [ -e "$REL_DIR" ]; then
+$SUDO mkdir -p "$WEBROOT/releases"
+# Блокировка общая для выкладки и отката.
+exec 9<"$WEBROOT"
+flock -w 15 9
+
+if [ -e "$REL_DIR" ] || [ -L "$REL_DIR" ]; then
   echo "выпуск уже существует: $REL_DIR" >&2
   exit 1
 fi
@@ -95,18 +101,30 @@ if [ -n "$SUDO" ]; then
 fi
 $SUDO chmod -R u=rwX,go=rX "$REL_DIR"
 
-# Относительная цель: симлинк остаётся верным, если каталог проекта перенесут.
-$SUDO ln -sfn "releases/$RELEASE" "$WEBROOT/current"
-SWITCHED=1
-echo "выложено: $REL_DIR"
+# Ручной откат мог оставить абсолютную ссылку на выпуск любой давности.
+previous=""
+if [[ -L $WEBROOT/current || -e $WEBROOT/current ]]; then
+  active="$(realpath -e "$WEBROOT/current")"
+  previous="${active##*/}"
+  if [[ ! -L $WEBROOT/current || ! $previous =~ ^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$ ||
+        $active != "$(realpath -e "$WEBROOT/releases")/$previous" || $previous == "$RELEASE" ]]; then
+    echo "Нельзя определить предыдущий выпуск: проверьте current" >&2
+    exit 1
+  fi
+fi
 
-# Уборка: оставляем KEEP свежих выпусков. Текущий исключается явно — после
-# ручного отката он может оказаться и не среди свежих.
-CURRENT="$(basename "$(readlink "$WEBROOT/current")")"
+$SUDO ln -sfnT "releases/$RELEASE" "$WEBROOT/current"
+SWITCHED=1
+printf '%s\n' "$previous"
+echo "выложено: $REL_DIR" >&2
+
+# Ошибка уборки не должна помешать проверке сайтов и возможному откату.
 cd "$WEBROOT/releases"
-# `|| true`: когда удалять нечего, grep возвращает 1, и при pipefail это
-# обрушило бы уже состоявшуюся выкладку.
-ls -1 | sort -r | tail -n "+$((KEEP + 1))" | { grep -vx "$CURRENT" || true; } | while IFS= read -r old; do
-  $SUDO rm -rf -- "$WEBROOT/releases/$old"
-  echo "удалён старый выпуск: $old"
-done
+if ! find . -mindepth 1 -maxdepth 1 -type d -printf '%f\0' |
+  sort -zr | tail -z -n "+$((KEEP + 1))" | while IFS= read -r -d '' old; do
+  [[ $old == "$RELEASE" || $old == "$previous" ]] && continue
+  $SUDO rm -rf -- "$old" || exit 1
+  echo "удалён старый выпуск: $old" >&2
+done; then
+  echo "Не удалось завершить уборку старых выпусков" >&2
+fi
