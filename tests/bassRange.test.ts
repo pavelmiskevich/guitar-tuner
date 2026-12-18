@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ANALYSIS_LENGTH, PitchDetector, decimate, decimationFactor } from '../src/audio/dsp';
 import { calculateCents, midiToFrequency } from '../src/domain/notes';
-import { DEFAULT_TUNING, TUNING_PRESETS, pitchSearchRange } from '../src/domain/tunings';
+import { DEFAULT_TUNING, TUNING_PRESETS, openStringRange, pitchSearchRange } from '../src/domain/tunings';
 
 /**
  * Низкие струны баса (#1): B0 = 30,87 Гц не определялась вовсе, E1 = 41,2 Гц
@@ -38,6 +38,22 @@ const bass5 = TUNING_PRESETS.find(t => t.id === 'bass-5')!;
 const B0 = midiToFrequency(23, 440);
 const E1 = midiToFrequency(28, 440);
 const withCents = (f: number, cents: number) => f * Math.pow(2, cents / 1200);
+
+describe('Диапазон открытых струн для тихого сигнала', () => {
+  it('оставляет три полутона запаса с обеих сторон при нестандартном эталоне', () => {
+    const range = openStringRange(DEFAULT_TUNING, 432);
+    expect(range.minFreq).toBeCloseTo(withCents(midiToFrequency(40, 432), -300), 4);
+    expect(range.maxFreq).toBeCloseTo(withCents(midiToFrequency(64, 432), 300), 4);
+  });
+
+  it('учитывает низкую си баса и невосходящий порядок струн укулеле', () => {
+    expect(openStringRange(bass5, 440).minFreq).toBeLessThan(B0);
+    const ukulele = TUNING_PRESETS.find(t => t.id === 'ukulele-gcea')!;
+    const range = openStringRange(ukulele, 440);
+    expect(range.minFreq).toBeCloseTo(midiToFrequency(57), 4);
+    expect(range.maxFreq).toBeCloseTo(midiToFrequency(72), 4);
+  });
+});
 
 describe('Диапазон поиска по строю', () => {
   it('для баса опускается на три полутона ниже самой низкой струны', () => {

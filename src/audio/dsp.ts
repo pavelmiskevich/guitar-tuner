@@ -28,7 +28,7 @@ export interface DetectPitchOptions {
 
 const DEFAULT_MIN_FREQ = 40;
 const DEFAULT_MAX_FREQ = 1400;
-const DEFAULT_MIN_RMS_DB = -65;
+export const DEFAULT_MIN_RMS_DB = -65;
 export const TUNER_MIN_RMS_DB = -88;
 
 /**
