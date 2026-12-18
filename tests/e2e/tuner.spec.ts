@@ -73,9 +73,9 @@ test.describe('тюнер', () => {
 
   test('после двух щипков видит и показывает более тихую струну', async ({ page }) => {
     await startMic(page);
-    const meter = page.locator('.tun-vu-fill');
+    const meter = page.getByTestId('tuner-vu-fill');
     const level = () => meter.evaluate(el => parseFloat(getComputedStyle(el).getPropertyValue('--tun-vu-level')));
-    for (const [note, db] of [['E2', -32], ['E2', -42], ['A2', -78]] as const) {
+    for (const [note, db] of [['E2', -32], ['E2', -42], ['A2', -78], ['D3', -84]] as const) {
       await page.evaluate(([name, gain]) => {
         window.__fakeMic.setCents(name, 0);
         window.__fakeMic.setLevel(gain);

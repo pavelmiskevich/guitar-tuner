@@ -20,6 +20,14 @@ export interface PitchEstimate {
  */
 export const ANALYSIS_LENGTH = 4096;
 
+export interface DetectPitchOptions {
+  minFreq?: number;
+  maxFreq?: number;
+  minRmsDb?: number;
+}
+
+const DEFAULT_MIN_FREQ = 40;
+const DEFAULT_MAX_FREQ = 1400;
 const DEFAULT_MIN_RMS_DB = -65;
 export const TUNER_MIN_RMS_DB = -88;
 
@@ -88,17 +96,30 @@ export class PitchDetector {
   }
 
   /**
-   * Расчёт RMS (уровня громкости) в dBFS и проверка клиппинга
+   * Расчёт RMS (уровня громкости) в dBFS и проверка клиппинга.
+   *
+   * RMS считается после снятия DC-смещения: постоянная составляющая микрофона
+   * на уровне −60 dBFS иначе обходила бы тихий порог −88 dBFS и «подвешивала»
+   * VU-метр в тишине. Клиппинг проверяется по сырым отсчётам до снятия DC.
    */
   public computeRmsAndClipping(buffer: Float32Array): { rmsDb: number; isClipping: boolean } {
-    let sumSq = 0;
-    let clipCount = 0;
     const len = buffer.length;
+    if (len === 0) return { rmsDb: -100, isClipping: false };
+
+    let mean = 0;
+    let clipCount = 0;
 
     for (let i = 0; i < len; i++) {
       const val = buffer[i];
       if (Math.abs(val) >= 0.98) clipCount++;
-      sumSq += val * val;
+      mean += val;
+    }
+    mean /= len;
+
+    let sumSq = 0;
+    for (let i = 0; i < len; i++) {
+      const centered = buffer[i] - mean;
+      sumSq += centered * centered;
     }
 
     const rms = Math.sqrt(sumSq / len);
@@ -159,7 +180,11 @@ export class PitchDetector {
   /**
    * Поиск пиков NSDF выше порога с параболической интерполяцией
    */
-  public detectPitch(buffer: Float32Array, minFreq = 40, maxFreq = 1400, minRmsDb = DEFAULT_MIN_RMS_DB): PitchEstimate {
+  public detectPitch(buffer: Float32Array, options: DetectPitchOptions = {}): PitchEstimate {
+    const minFreq = options.minFreq ?? DEFAULT_MIN_FREQ;
+    const maxFreq = options.maxFreq ?? DEFAULT_MAX_FREQ;
+    const minRmsDb = options.minRmsDb ?? DEFAULT_MIN_RMS_DB;
+
     const { rmsDb, isClipping } = this.computeRmsAndClipping(buffer);
 
     if (rmsDb < minRmsDb) {
@@ -210,14 +235,19 @@ export class PitchDetector {
       if (val > highestPeak) highestPeak = val;
     }
 
-    // Ниже обычного порога микрофона принимаем только явно периодический сигнал.
-    // Проверяем и выбранный пик: он может быть слабее максимального.
+    // Мягкий порог пика (0.25) для акустических гармоник и 3-й струны G.
+    // Ниже обычного порога микрофона (−65 dBFS) принимаем только явно
+    // периодический сигнал, чтобы шум комнаты не рождал показания.
     const quietMinClarity = rmsDb < DEFAULT_MIN_RMS_DB ? 0.75 : 0;
     if (highestPeak < Math.max(quietMinClarity, 0.25)) {
       return { frequency: 0, clarity: highestPeak, rms: rmsDb, isSilent: false, isClipping };
     }
 
-    const threshold = Math.max(quietMinClarity, this.cutoffRate * highestPeak);
+    // Первый пик выбираем по обычному правилу MPM (cutoffRate * highestPeak),
+    // а уже затем проверяем quietMinClarity: поднимать порог самого выбора
+    // нельзя — если основной тон даёт 0,72, а субгармоника 2τ — 0,76, цикл
+    // пропустил бы основной тон и ошибся на октаву вниз.
+    const threshold = this.cutoffRate * highestPeak;
     let chosenTau = peaks[0];
 
     for (let i = 0; i < this.peakCount; i++) {
@@ -225,6 +255,10 @@ export class PitchDetector {
         chosenTau = peaks[i];
         break;
       }
+    }
+
+    if (this.nsdfBuffer[chosenTau] < quietMinClarity) {
+      return { frequency: 0, clarity: this.nsdfBuffer[chosenTau], rms: rmsDb, isSilent: false, isClipping };
     }
 
     // Параболическая интерполяция вокруг выбранного пика

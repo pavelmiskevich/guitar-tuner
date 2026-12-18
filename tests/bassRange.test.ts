@@ -30,7 +30,7 @@ function detectAt(f0: number, sampleRate: number, range: { minFreq: number; maxF
   const frame = new Float32Array(ANALYSIS_LENGTH);
   decimate(raw, factor, frame);
   const detector = new PitchDetector(sampleRate / factor, ANALYSIS_LENGTH);
-  return detector.detectPitch(frame, range.minFreq, range.maxFreq).frequency;
+  return detector.detectPitch(frame, range).frequency;
 }
 
 const bass4 = TUNING_PRESETS.find(t => t.id === 'bass-4')!;
