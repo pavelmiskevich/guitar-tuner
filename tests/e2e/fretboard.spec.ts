@@ -20,6 +20,32 @@ test.describe('гриф', () => {
     await expect(page.getByTestId('fb-detected-chord')).toContainText('Нажмите лады');
   });
 
+  for (const leftHanded of [false, true]) {
+    test(`открытая струна и первый лад, мышь и Enter (${leftHanded ? 'левша' : 'правша'}, #105)`, async ({ page }) => {
+      await page.getByTestId('fb-mode-explore').click();
+      await page.getByTestId('fb-lefty').setChecked(leftHanded);
+      const lastNote = page.getByTestId('fb-last-note');
+      const notes = ['Струна 6, Лад 0: E2', 'Струна 6, Лад 1: F2'];
+
+      for (const [fret, note] of notes.entries()) {
+        const cell = page.getByTestId(`fb-cell-0-${fret}`);
+        const hit = cell.locator('.fb-cell-hit');
+        await hit.scrollIntoViewIfNeeded();
+        // Щёлкаем именно в центр прямоугольника, даже если его перекрывает сосед.
+        const box = await hit.boundingBox();
+        if (!box) throw new Error('Нет области нажатия');
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await expect(lastNote).toHaveText(note);
+        await expect(cell.locator('[data-highlighted="true"]')).toHaveCount(1);
+      }
+
+      for (const [fret, note] of notes.entries()) {
+        await page.getByTestId(`fb-cell-0-${fret}`).press('Enter');
+        await expect(lastNote).toHaveText(note);
+      }
+    });
+  }
+
   test('гамма подсвечивает ноты на грифе', async ({ page }) => {
     await page.getByTestId('fb-mode-scales').click();
     await page.getByTestId('fb-root').selectOption('A');

@@ -63,7 +63,8 @@ export const FretboardSVG: React.FC<FretboardSVGProps> = ({
 
   const width = 860;
   const height = numStrings * 38 + 32;
-  const nutWidth = fromFret === 0 ? 14 : 0;
+  // Открытая струна занимает всю ширину порожка. Сразу за ним начинается первый лад.
+  const nutWidth = fromFret === 0 ? 30 : 0;
   const playableWidth = width - nutWidth - 24;
 
   // Рассчитываем физически корректные координаты ладов
@@ -89,7 +90,6 @@ export const FretboardSVG: React.FC<FretboardSVGProps> = ({
   };
 
   const getFretMidX = (fretNum: number) => {
-    if (fretNum === 0) return nutWidth / 2;
     const currentX = getFretX(fretNum);
     const prevX = getFretX(fretNum - 1);
     return (currentX + prevX) / 2;
@@ -435,9 +435,9 @@ export const FretboardSVG: React.FC<FretboardSVGProps> = ({
                 {/* Невидимая область для легкого нажатия пальцем; она же рисует рамку фокуса */}
                 <rect
                   className="fb-cell-hit"
-                  x={fretNum === 0 ? (leftHanded ? width - nutWidth - 16 : 0) : Math.min(getFretX(fretNum - 1), getFretX(fretNum))}
+                  x={Math.min(getFretX(fretNum - 1), getFretX(fretNum))}
                   y={y - 16}
-                  width={fretNum === 0 ? nutWidth + 16 : Math.abs(getFretX(fretNum) - getFretX(fretNum - 1))}
+                  width={Math.abs(getFretX(fretNum) - getFretX(fretNum - 1))}
                   height={32}
                   fill="transparent"
                 />
