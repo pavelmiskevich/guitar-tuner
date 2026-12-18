@@ -338,7 +338,7 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       : null;
 
   // Заполнение VU-метра и его цвет: перегрузка, громкий сигнал, обычный.
-  const vuLevel = `${Math.max(0, Math.min(100, (inputLevelDb + 60) * 2))}%`;
+  const vuLevel = `${Math.max(0, Math.min(100, (inputLevelDb + 95) * 100 / 85))}%`;
   const vuFillClass = isClipping
     ? 'tun-vu-fill tun-vu-fill--clip'
     : inputLevelDb > -25

@@ -49,6 +49,7 @@ export type EstimateCallback = (
 export interface PitchRange {
   minFreq: number;
   maxFreq: number;
+  minRmsDb?: number;
 }
 
 /** До выбора строя — прежние границы детектора. */
@@ -518,7 +519,8 @@ export class AudioEngine {
       const estimate = this.detector.detectPitch(
         this.analysisFrame,
         this.pitchRange.minFreq,
-        this.pitchRange.maxFreq
+        this.pitchRange.maxFreq,
+        this.pitchRange.minRmsDb
       );
       const sampleRate = this.audioContext?.sampleRate || 48000;
 

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import type { Tuning } from './domain/tunings';
 import { DEFAULT_TUNING, TUNING_PRESETS, pitchSearchRange } from './domain/tunings';
+import { TUNER_MIN_RMS_DB } from './audio/dsp';
 import { loadSavedCustomTunings } from './domain/customTunings';
 import { sharedAudioEngine } from './audio/audioEngine';
 import type { NotationSystem } from './domain/notes';
@@ -138,8 +139,11 @@ export const App: React.FC = () => {
   // Детектор ищет основной тон в диапазоне текущего строя: для баса граница
   // опускается ниже 40 Гц, иначе B0 и спущенная E1 не определяются (#1).
   useEffect(() => {
-    sharedAudioEngine.setPitchRange(pitchSearchRange(currentTuning, a4));
-  }, [currentTuning, a4]);
+    sharedAudioEngine.setPitchRange({
+      ...pitchSearchRange(currentTuning, a4),
+      minRmsDb: activeTab === 'tuner' ? TUNER_MIN_RMS_DB : undefined
+    });
+  }, [currentTuning, a4, activeTab]);
 
   // Выбранная струна не должна пережить переход на строй, где её нет
   // (гитара → бас): тюнер держал бы приоритет на несуществующем индексе.

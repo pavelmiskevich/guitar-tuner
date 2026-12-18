@@ -71,6 +71,24 @@ test.describe('тюнер', () => {
     await expect(page.getByTestId('tuner-action')).toContainText('Сыграйте струну', { timeout: 5_000 });
   });
 
+  test('после двух щипков видит и показывает более тихую струну', async ({ page }) => {
+    await startMic(page);
+    const meter = page.locator('.tun-vu-fill');
+    const level = () => meter.evaluate(el => parseFloat(getComputedStyle(el).getPropertyValue('--tun-vu-level')));
+    for (const [note, db] of [['E2', -32], ['E2', -42], ['A2', -78]] as const) {
+      await page.evaluate(([name, gain]) => {
+        window.__fakeMic.setCents(name, 0);
+        window.__fakeMic.setLevel(gain);
+      }, [note, db] as const);
+      await expect(page.getByTestId('tuner-note')).toHaveText(note[0]);
+      await expect(page.getByTestId('tuner-action')).toContainText('В СТРОЕ');
+      await expect.poll(level).toBeGreaterThan(0);
+      await page.evaluate(() => window.__fakeMic.silence());
+      await expect.poll(level).toBe(0);
+      await expect(page.getByTestId('tuner-action')).toContainText('Сыграйте струну');
+    }
+  });
+
   test('сам определяет струну без ручного выбора', async ({ page }) => {
     await startMic(page);
     await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('G3'));

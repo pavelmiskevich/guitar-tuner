@@ -20,6 +20,9 @@ export interface PitchEstimate {
  */
 export const ANALYSIS_LENGTH = 4096;
 
+const DEFAULT_MIN_RMS_DB = -65;
+export const TUNER_MIN_RMS_DB = -88;
+
 /**
  * Во сколько раз прореживать вход, чтобы частота анализа была 44,1–48 кГц.
  *
@@ -156,11 +159,10 @@ export class PitchDetector {
   /**
    * Поиск пиков NSDF выше порога с параболической интерполяцией
    */
-  public detectPitch(buffer: Float32Array, minFreq = 40, maxFreq = 1400): PitchEstimate {
+  public detectPitch(buffer: Float32Array, minFreq = 40, maxFreq = 1400, minRmsDb = DEFAULT_MIN_RMS_DB): PitchEstimate {
     const { rmsDb, isClipping } = this.computeRmsAndClipping(buffer);
 
-    // Чувствительный шумовой порог (-65 dBFS) для долгого удержания затухающей струны
-    if (rmsDb < -65) {
+    if (rmsDb < minRmsDb) {
       return { frequency: 0, clarity: 0, rms: rmsDb, isSilent: true, isClipping };
     }
 
@@ -208,12 +210,14 @@ export class PitchDetector {
       if (val > highestPeak) highestPeak = val;
     }
 
-    // Мягкий порог пика (0.25) для акустических гармоник и 3-й струны G
-    if (highestPeak < 0.25) {
+    // Ниже обычного порога микрофона принимаем только явно периодический сигнал.
+    // Проверяем и выбранный пик: он может быть слабее максимального.
+    const quietMinClarity = rmsDb < DEFAULT_MIN_RMS_DB ? 0.75 : 0;
+    if (highestPeak < Math.max(quietMinClarity, 0.25)) {
       return { frequency: 0, clarity: highestPeak, rms: rmsDb, isSilent: false, isClipping };
     }
 
-    const threshold = this.cutoffRate * highestPeak;
+    const threshold = Math.max(quietMinClarity, this.cutoffRate * highestPeak);
     let chosenTau = peaks[0];
 
     for (let i = 0; i < this.peakCount; i++) {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { PitchDetector } from '../src/audio/dsp';
+import { PitchDetector, TUNER_MIN_RMS_DB } from '../src/audio/dsp';
 import { calculateCents } from '../src/domain/notes';
 
 /**
@@ -78,6 +78,30 @@ describe('PitchDetector (McLeod NSDF Algorithm)', () => {
 
     const centsError = calculateCents(estimate.frequency, targetFreq);
     expect(Math.abs(centsError)).toBeLessThan(1.0);
+  });
+
+  it('разбирает тихую струну только при повышенной чувствительности тюнера', () => {
+    const quiet = generateHarmonicBuffer(110, [0.0001, 0.00005, 0.00003], sampleRate, bufferSize);
+    expect(detector.detectPitch(quiet).isSilent).toBe(true);
+    const tone = detector.detectPitch(quiet, 40, 1400, TUNER_MIN_RMS_DB);
+    expect(tone.isSilent).toBe(false);
+    expect(tone.frequency).toBeCloseTo(110, 1);
+  });
+
+  it('отбрасывает почти неслышный тон и тихий шум с неясной высотой', () => {
+    const faint = generateSineBuffer(110, sampleRate, bufferSize, 0.00001);
+    expect(detector.detectPitch(faint, 40, 1400, TUNER_MIN_RMS_DB).isSilent).toBe(true);
+
+    // Воспроизводимая смесь тона с шумом, прошедшая бы обычный порог ясности 0,4.
+    let seed = 17;
+    const mixed = generateSineBuffer(110, sampleRate, bufferSize, 0.0001);
+    for (let i = 0; i < mixed.length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      mixed[i] += (seed / 2 ** 31 - 1) * 0.0001;
+    }
+    const normal = detector.detectPitch(mixed.map(x => x * 100));
+    expect(normal.clarity).toBeGreaterThan(0.4);
+    expect(detector.detectPitch(mixed, 40, 1400, TUNER_MIN_RMS_DB).frequency).toBe(0);
   });
 
   it('should identify silence for low RMS input', () => {
