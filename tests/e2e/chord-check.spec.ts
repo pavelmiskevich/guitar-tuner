@@ -1,6 +1,33 @@
 import { expect, test } from './fixtures/test-base';
 import { noteFrequency } from './fixtures/notes';
 
+for (const sampleRate of [48_000, 96_000, 192_000]) {
+  test(`пятиструнный бас в строе при ${sampleRate / 1000} кГц (#74)`, async ({ page }) => {
+    await page.addInitScript((rate) => {
+      const NativeAudioContext = window.AudioContext;
+      window.AudioContext = class extends NativeAudioContext {
+        constructor(options?: AudioContextOptions) {
+          super({ ...options, sampleRate: rate });
+          document.documentElement.dataset.captureSampleRate = String(this.sampleRate);
+        }
+      };
+    }, sampleRate);
+    await page.goto('/#tab=chord-check&tuning=bass-5');
+    await page.getByTestId('cc-mode-strum').click();
+    await page.evaluate(() => window.__fakeMic.setLevel(-200));
+    await page.getByTestId('cc-strum-start').click();
+    await expect(page.getByTestId('cc-strum-waiting')).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('data-capture-sample-rate', String(sampleRate));
+
+    const frequencies = ['B0', 'E1', 'A1', 'D2', 'G2'].map(note => noteFrequency(note));
+    await page.evaluate((freqs) => window.__fakeMic.setChord(freqs), frequencies);
+
+    for (const stringNumber of [5, 4, 3, 2, 1]) {
+      await expect(page.getByTestId(`cc-status-${stringNumber}`)).toContainText('В строе');
+    }
+  });
+}
+
 test.describe('проверка аккорда', () => {
   test.beforeEach(async ({ page }, testInfo) => {
     await page.goto('/');
