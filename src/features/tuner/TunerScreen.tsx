@@ -304,17 +304,13 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
     timeouts.set(() => setIsPlayingSample(false), 1200, 'sample');
   }, [a4, timeouts]);
 
-  // Нажатие на чип выключает автоопределение и жёстко фиксирует выбранную струну (#116).
-  // При выключенном микрофоне (настройка на слух) сразу звучит эталон; при включённом
-  // микрофоне анализ не глушится на 3 секунды — можно сразу дёрнуть струну, а эталон
-  // всегда доступен по кнопке динамика на чипе или по крупной ноте.
+  // Нажатие на чип выключает автоопределение, жёстко фиксирует выбранную струну
+  // и сразу воспроизводит её эталонный звук (#116).
   const handleChipClick = useCallback((idx: number) => {
     onSelectString(idx);
-    if (!isListening) {
-      const str = tuning.strings[idx];
-      if (str) handlePlayReference(str);
-    }
-  }, [onSelectString, isListening, tuning, handlePlayReference]);
+    const str = tuning.strings[idx];
+    if (str) handlePlayReference(str);
+  }, [onSelectString, tuning, handlePlayReference]);
 
   const handleAutoDetectChange = (enabled: boolean) => {
     if (enabled) {

@@ -69,7 +69,7 @@ export const StringChips = React.memo(function StringChips({
               data-testid={`string-chip-${str.stringNumber}`}
               aria-pressed={isSelected}
               onClick={() => onChipClick(idx)}
-              title={`${str.stringNumber}-я струна: ${strNoteName}${str.open.octave} (${strFreq} Гц) · Нажмите, чтобы настраивать эту струну`}
+              title={`${str.stringNumber}-я струна: ${strNoteName}${str.open.octave} (${strFreq} Гц) · Нажмите для выбора и воспроизведения эталона`}
             >
               {/* Имя кнопки — из видимой ноты и скрытых пояснений: голосовое
                   управление находит кнопку по тому, что написано на ней. */}
