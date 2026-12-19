@@ -225,9 +225,24 @@ describe('Deep link: вкладка и строй', () => {
     expect(resolved!.id).toBe('shared-guitar-37-45-50-55-59-64');
   });
 
-  it('струны, совпадающие с пресетом, дают сам пресет', () => {
+  it('оставляет неизвестный строй временным при совпадении с пресетом того же инструмента', () => {
     const resolved = resolveSharedTuning('#tuning=custom-1&strings=38.45.50.55.59.62&inst=guitar', TUNING_PRESETS);
-    expect(resolved?.id).toBe('double-drop-d');
+    expect(resolved).toMatchObject({
+      id: 'shared-guitar-38-45-50-55-59-62',
+      instrument: 'guitar',
+      isCustom: true,
+      isEphemeral: true
+    });
+  });
+
+  it.each(['custom-review', 'ukulele-gcea'])('сохраняет гитару при совпадении струн с укулеле (%s)', (id) => {
+    const resolved = resolveSharedTuning(`#tuning=${id}&strings=67.60.64.69&inst=guitar`, TUNING_PRESETS);
+    expect(resolved).toMatchObject({
+      id: 'shared-guitar-67-60-64-69',
+      instrument: 'guitar',
+      isEphemeral: true
+    });
+    expect(resolved?.strings.map(s => s.open.midi)).toEqual([67, 60, 64, 69]);
   });
 
   it('совпавший id чужого строя не подменяет струны отправителя', () => {

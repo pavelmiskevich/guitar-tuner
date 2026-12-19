@@ -9,7 +9,7 @@ import type { NoteName } from './notes';
 import { NOTE_NAMES } from './notes';
 import { SCALES } from './scales';
 import { ALL_VOICING_IDS } from './chords';
-import type { InstrumentType, Tuning } from './tunings';
+import type { Tuning } from './tunings';
 import { createStringsFromMidi } from './tunings';
 import { INSTRUMENT_TYPES, MAX_STRING_MIDI, MIN_STRING_MIDI } from './storage';
 
@@ -179,28 +179,26 @@ export const SHARED_TUNING_ID_PREFIX = 'shared-';
  * Строй из ссылки: сперва ищем среди доступных получателю (пресеты + его
  * сохранённые), иначе собираем на лету из переданных струн.
  *
- * Если ссылка несёт струны, найденный по id строй берётся только при
- * совпадении струн: id пользовательских строёв у разных людей могут совпасть,
- * а схема должна звучать так, как у отправителя.
+ * Если в ссылке переданы струны или инструмент, найденный по id строй
+ * должен совпадать с этими параметрами. Строй, восстановленный из струн,
+ * остаётся временным даже при совпадении с пресетом.
  */
 export function resolveSharedTuning(hash: string, availableTunings: Tuning[]): Tuning | null {
   const params = toParams(hash);
   const id = params.get('tuning');
   const midi = parseStrings(params.get('strings'));
+  const inst = params.get('inst');
+  const sharedInstrument = INSTRUMENT_TYPES.find(type => type === inst);
 
   if (id) {
     const known = availableTunings.find(t => t.id === id);
-    if (known && (!midi || sameStrings(known, midi))) return known;
+    if (known && (!midi || sameStrings(known, midi)) && (!sharedInstrument || known.instrument === sharedInstrument)) {
+      return known;
+    }
   }
   if (!midi) return null;
 
-  const sameAsKnown = availableTunings.find(t => sameStrings(t, midi));
-  if (sameAsKnown) return sameAsKnown;
-
-  const instRaw = params.get('inst');
-  const instrument = instRaw && (INSTRUMENT_TYPES as readonly string[]).includes(instRaw)
-    ? (instRaw as InstrumentType)
-    : 'guitar';
+  const instrument = sharedInstrument ?? 'guitar';
 
   return {
     // id из ссылки не берём: это произвольная строка извне. Собираем свой —
