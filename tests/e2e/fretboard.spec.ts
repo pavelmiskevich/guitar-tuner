@@ -46,6 +46,43 @@ test.describe('гриф', () => {
     }).toPass();
   });
 
+  test.describe('диапазон 5–12 (#83)', () => {
+    test.beforeEach(async ({ page }) => {
+      await page.getByTestId('fb-mode-explore').click();
+      await page.getByTestId('fb-range').selectOption('5-12');
+    });
+
+    test('оба крайних лада можно отметить указателем с любой ориентацией', async ({ page }) => {
+      const lefty = page.getByTestId('fb-lefty');
+      for (const leftHanded of [false, true]) {
+        await lefty.setChecked(leftHanded);
+        for (const fret of [5, 12]) {
+          const cell = page.getByTestId(`fb-cell-0-${fret}`);
+          const width = await cell.locator('.fb-cell-hit').getAttribute('width');
+          expect(Number(width), `ширина зоны нажатия лада ${fret}`).toBeGreaterThan(0);
+          await cell.click();
+          await expect(cell.locator('[data-highlighted="true"]')).toHaveCount(1);
+        }
+      }
+    });
+
+    test('Home, End и стрелки достигают краёв в обеих ориентациях', async ({ page }) => {
+      const first = page.getByTestId('fb-cell-0-5');
+      const second = page.getByTestId('fb-cell-0-6');
+      const last = page.getByTestId('fb-cell-0-12');
+      const lefty = page.getByTestId('fb-lefty');
+      for (const leftHanded of [false, true]) {
+        await lefty.setChecked(leftHanded);
+        await last.press('Home');
+        await expect(first).toBeFocused();
+        await first.press('End');
+        await expect(last).toBeFocused();
+        await second.press(leftHanded ? 'ArrowRight' : 'ArrowLeft');
+        await expect(first).toBeFocused();
+      }
+    });
+  });
+
   test('каподастр меняет подсветку', async ({ page }) => {
     await page.getByTestId('fb-mode-scales').click();
     const before = await page
