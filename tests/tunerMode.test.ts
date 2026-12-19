@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_TUNING, TUNING_PRESETS } from '../src/domain/tunings';
 import { midiToFrequency } from '../src/domain/notes';
 import {
+  isOctaveGhostOfActive,
   resolveDisplayedString,
   resolveTuningTarget,
   selectManualStringIndex
@@ -66,6 +67,25 @@ describe('tunerMode — автоопределение и жёсткая фик�
     it('если активная струна не принадлежит текущему строю, возвращает 0', () => {
       const bass = TUNING_PRESETS.find(t => t.id === 'bass-4')!;
       expect(selectManualStringIndex(bass, e2)).toBe(0);
+    });
+  });
+
+  describe('isOctaveGhostOfActive', () => {
+    const a2 = DEFAULT_TUNING.strings[1]; // 5-я струна A2 (110 Гц)
+    const b3 = DEFAULT_TUNING.strings[4]; // 2-я струна B3 (246.9 Гц)
+    const twelve = TUNING_PRESETS.find(t => t.id === '12-string-std')!;
+
+    it('отсекает октавный хвост 220 Гц у A2, 164.8 Гц у E2 и субоктаву 123.5 Гц у B3', () => {
+      expect(isOctaveGhostOfActive(220, DEFAULT_TUNING, 440, a2)).toBe(true);
+      expect(isOctaveGhostOfActive(164.8, DEFAULT_TUNING, 440, e2)).toBe(true);
+      expect(isOctaveGhostOfActive(123.5, DEFAULT_TUNING, 440, b3)).toBe(true);
+    });
+
+    it('не блокирует реальный переход на G3, B3 или октавную пару 12-струнной гитары', () => {
+      expect(isOctaveGhostOfActive(196, DEFAULT_TUNING, 440, a2)).toBe(false);
+      expect(isOctaveGhostOfActive(246.9, DEFAULT_TUNING, 440, a2)).toBe(false);
+      expect(isOctaveGhostOfActive(164.8, twelve, 440, twelve.strings[0])).toBe(false);
+      expect(isOctaveGhostOfActive(220, DEFAULT_TUNING, 440, null)).toBe(false);
     });
   });
 });

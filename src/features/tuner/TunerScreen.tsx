@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import type { Tuning, StringSpec } from '../../domain/tunings';
 import { openStringRange } from '../../domain/tunings';
 import {
+  isOctaveGhostOfActive,
   resolveDisplayedString,
   resolveTuningTarget,
   selectManualStringIndex
@@ -95,6 +96,7 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
   const smootherRef = useRef(new TunerPitchFilter());
   const holdRef = useRef(new InTuneHold());
   const soundDecayTimerRef = useRef<number | null>(null);
+  const activeTrackRef = useRef<StringSpec | null>(null);
   // Последний показанный уровень входа: VU-метр обновляется только на заметном
   // изменении, иначе шум в доли децибела перерисовывал весь экран на каждом кадре.
   const shownLevelDbRef = useRef(-100);
@@ -130,6 +132,7 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
     setIsStableTuned(false);
     setHoldProgress(0);
     setIsSoundActive(false);
+    activeTrackRef.current = null;
     smootherRef.current.reset();
     holdRef.current.reset();
     if (stableTimerRef.current) {
@@ -156,6 +159,7 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
   }
 
   useEffect(() => {
+    activeTrackRef.current = null;
     smootherRef.current.reset();
     holdRef.current.reset();
     if (stableTimerRef.current) {
@@ -191,17 +195,37 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       const { minFreq, maxFreq } = latestConfigRef.current.quietRange;
       const outsideQuietRange = estimate.rms < DEFAULT_MIN_RMS_DB &&
         (estimate.frequency < minFreq || estimate.frequency > maxFreq);
-      // Порог чёткости 0.65 отсекает широкополосный щелчок медиатора и стук по корпусу,
-      // которые раньше бросали стрелку от «высоко» к «низко» в момент щипка (#116).
-      if (estimate.isSilent || estimate.frequency <= 0 || estimate.clarity < 0.65 || outsideQuietRange) {
+      const scheduleSoundDecay = () => {
         if (!soundDecayTimerRef.current) {
           soundDecayTimerRef.current = window.setTimeout(() => {
+            activeTrackRef.current = null;
             setIsSoundActive(false);
             setIsStableTuned(false);
             setHoldProgress(0);
             soundDecayTimerRef.current = null;
           }, 1200);
         }
+      };
+
+      // Порог чёткости 0.65 отсекает широкополосный щелчок медиатора и стук по корпусу,
+      // которые раньше бросали стрелку от «высоко» к «низко» в момент щипка (#116).
+      if (estimate.isSilent || estimate.frequency <= 0 || estimate.clarity < 0.65 || outsideQuietRange) {
+        scheduleSoundDecay();
+        return;
+      }
+
+      const {
+        tuning: curTuning,
+        a4: curA4,
+        inTuneThreshold: curThreshold,
+        lockedStringIndex: curLockedIdx,
+        autoAdvance: curAutoAdvance
+      } = latestConfigRef.current;
+
+      // На хвосте затухания в авторежиме октавный призрак (220 Гц у A2, 123.5 Гц у B3)
+      // не должен перебрасывать тюнер на соседнюю струну и сбрасывать шкалу (#116).
+      if (curLockedIdx === null && isOctaveGhostOfActive(estimate.frequency, curTuning, curA4, activeTrackRef.current)) {
+        scheduleSoundDecay();
         return;
       }
 
@@ -218,19 +242,12 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       }
       setIsSoundActive(true);
 
-      const {
-        tuning: curTuning,
-        a4: curA4,
-        inTuneThreshold: curThreshold,
-        lockedStringIndex: curLockedIdx,
-        autoAdvance: curAutoAdvance
-      } = latestConfigRef.current;
-
       // Состояние меняется только сверх отображаемой точности (0,1 Гц, 0,1 цента):
       // дрожание в сотых долях перерисовывало весь экран на каждом кадре (#14).
       setMeasuredFreq(roundTo(freq, 0.1));
 
       const currentTargetStr = resolveTuningTarget(freq, curTuning, curA4, curLockedIdx);
+      activeTrackRef.current = currentTargetStr;
       setActiveString(currentTargetStr);
 
       const tFreq = midiToFrequency(currentTargetStr.open.midi, curA4);
@@ -306,7 +323,10 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
   }
 
   useEffect(() => {
-    if (!isListening) shownLevelDbRef.current = -100;
+    if (!isListening) {
+      shownLevelDbRef.current = -100;
+      activeTrackRef.current = null;
+    }
   }, [isListening]);
 
   // Обработчики стабильны между кадрами: иначе мемоизированные чипы

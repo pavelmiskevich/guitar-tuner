@@ -258,6 +258,35 @@ describe('PitchDetector (McLeod NSDF Algorithm)', () => {
     }
   });
 
+  it('держит A2 (110 Гц) на затухании со слабыми 3-й/5-й гармониками и не уходит на 220 Гц (#116)', () => {
+    const cases: { label: string; harmonics: number[]; scale: number }[] = [
+      { label: 'A2 [0.25, 1, 0, 0]', harmonics: [0.25, 1.0, 0, 0], scale: 0.2 },
+      { label: 'A2 [0.15, 1, 0.05, 0.05]', harmonics: [0.15, 1.0, 0.05, 0.05], scale: 0.2 },
+      { label: 'A2 тихо −78 dBFS [0.22, 1, 0.06]', harmonics: [0.22, 1.0, 0.06], scale: 0.00018 }
+    ];
+
+    for (const { label, harmonics, scale } of cases) {
+      const buf = generateHarmonicBuffer(110, harmonics, sampleRate, bufferSize);
+      for (let i = 0; i < bufferSize; i++) buf[i] *= scale;
+      const est = detector.detectPitch(buf, { minRmsDb: TUNER_MIN_RMS_DB });
+      expect(est.isSilent, label).toBe(false);
+      expect(Math.abs(calculateCents(est.frequency, 110)), `${label}: получено ${est.frequency.toFixed(1)} Гц`).toBeLessThanOrEqual(1.0);
+    }
+  });
+
+  it('не сбрасывает 2-ю струну B3 (246.9 Гц) на A2 при резонансе корпуса или призвуке 110/147 Гц (#116)', () => {
+    const b3Freq = 246.942;
+    for (const interfereHz of [100, 110, 146.832]) {
+      const buf = generateHarmonicBuffer(b3Freq, [0.6, 0.4, 0.25], sampleRate, bufferSize);
+      for (let i = 0; i < bufferSize; i++) {
+        buf[i] = (buf[i] + 0.3 * Math.sin((2 * Math.PI * interfereHz * i) / sampleRate)) * 0.2;
+      }
+      const est = detector.detectPitch(buf, { minRmsDb: TUNER_MIN_RMS_DB });
+      expect(est.isSilent).toBe(false);
+      expect(Math.abs(calculateCents(est.frequency, b3Freq)), `B3 + ${interfereHz} Гц: получено ${est.frequency.toFixed(1)} Гц`).toBeLessThan(25);
+    }
+  });
+
   it('should tolerate a DC offset in the input', () => {
     const buffer = generateSineBuffer(196.0, sampleRate, bufferSize);
     for (let i = 0; i < buffer.length; i++) buffer[i] += 0.15;

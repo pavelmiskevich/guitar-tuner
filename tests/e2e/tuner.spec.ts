@@ -125,6 +125,22 @@ test.describe('тюнер', () => {
     await expect(page.getByTestId('tuner-target')).toContainText('196.0 Гц');
   });
 
+  test('в авторежиме октавный хвост A2 (220 Гц) не сбрасывает шкалу на G3/B3 (#116)', async ({ page }) => {
+    await startMic(page);
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('A2'));
+    await expect(page.getByTestId('tuner-target')).toContainText('110.0 Гц', { timeout: 8_000 });
+    await expect(page.getByTestId('tuner-action')).toContainText('В СТРОЕ');
+
+    // Подаём октавную гармонику 220 Гц — цель должна остаться на A2 (110.0 Гц).
+    await page.evaluate(() => window.__fakeMic.setFrequency(220));
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId('tuner-target')).toContainText('110.0 Гц');
+
+    // Реальная 2-я струна B3 (246.9 Гц) переключает тюнер сразу.
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('B3'));
+    await expect(page.getByTestId('tuner-target')).toContainText('246.9 Гц', { timeout: 8_000 });
+  });
+
   test('выбор струны выключает автоопределение и не даёт 6-й перескочить на 1-ю (#116)', async ({ page }) => {
     const autoDetect = page.getByTestId('auto-detect');
     await expect(autoDetect).toBeChecked();

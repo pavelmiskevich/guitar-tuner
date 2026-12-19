@@ -206,6 +206,53 @@ export class PitchDetector {
     }
   }
 
+  /** Сильнейший пик NSDF в окрестности ожидаемой задержки (±3%, но не менее 2 отсчётов). */
+  private findPeakNear(expectedTau: number): number {
+    const tol = Math.max(2, Math.round(expectedTau * 0.03));
+    let bestTau = -1;
+    let bestVal = -Infinity;
+    for (let i = 0; i < this.peakCount; i++) {
+      const tau = this.peakTaus[i];
+      if (Math.abs(tau - expectedTau) <= tol) {
+        const val = this.nsdfBuffer[tau];
+        if (val > bestVal) {
+          bestVal = val;
+          bestTau = tau;
+        }
+      }
+    }
+    return bestTau;
+  }
+
+  /**
+   * Есть ли у предполагаемого основного тона `fLo` спектральная поддержка
+   * нечётных гармоник (`3·fLo`, `5·fLo`, а для баса при `allowF0Peak` — также
+   * острый локальный пик на самой `fLo`, чтобы не путать основной тон с утечкой
+   * соседнего резонанса деки).
+   */
+  private hasOddHarmonicSupport(len: number, fLo: number, allowF0Peak: boolean): boolean {
+    const eEven =
+      this.goertzelEnergy(this.preprocessed, len, 2 * fLo) +
+      this.goertzelEnergy(this.preprocessed, len, 4 * fLo);
+    if (eEven <= 0) return false;
+
+    const eOddUpper =
+      this.goertzelEnergy(this.preprocessed, len, 3 * fLo) +
+      this.goertzelEnergy(this.preprocessed, len, 5 * fLo);
+    if (eOddUpper >= 0.015 * eEven) return true;
+
+    if (allowF0Peak) {
+      const binHz = this.sampleRate / len;
+      const pF0 = this.goertzelEnergy(this.preprocessed, len, fLo);
+      if (pF0 + eOddUpper >= 0.015 * eEven) {
+        const pLeft = this.goertzelEnergy(this.preprocessed, len, fLo - binHz);
+        const pRight = this.goertzelEnergy(this.preprocessed, len, fLo + binHz);
+        if (pF0 > pLeft * 1.5 && pF0 > pRight * 1.5) return true;
+      }
+    }
+    return false;
+  }
+
   /**
    * Поиск пиков NSDF выше порога с параболической интерполяцией
    */
@@ -286,45 +333,51 @@ export class PitchDetector {
       }
     }
 
-    // Защита от перескока на 2-ю/4-ю гармонику басовых струн (E2 → 164.8 Гц / D3, A2 → 220 Гц):
-    // при спаде НЧ в микрофоне 2-я гармоника часто сильнее основного тона, и пик NSDF на
-    // τ0/2 переходит cutoffRate (0.85). Проверяем только октавный шаг (k = 2, до двух раз)
-    // и требуем одновременного прироста NSDF И реальной энергии верхних нечётных гармоник
-    // (3·f0 и 5·f0): иначе посторонний резонанс деки/фон мог бы утянуть чистую E4 вниз
-    // на G3, D3 или A2 (#116).
+    // Двусторонняя октавная защита со спектральной проверкой (#116):
+    // 1. Октава ВНИЗ: при затухании басовых струн (E2 → 164.8 Гц, A2 → 220 Гц)
+    //    2-я/4-я гармоника часто сильнее основного тона; понижаем только при
+    //    приросте NSDF ≥ 0.02 и наличии нечётных гармоник (для баса ≤ 135 Гц
+    //    допускается острый локальный пик на самой fLo, так как 3·fLo/5·fLo у A2
+    //    затухают раньше).
+    let movedDown = false;
     for (let step = 0; step < 2; step++) {
       const expectedTau = chosenTau * 2;
       if (expectedTau >= maxTau) break;
-      const tol = Math.max(2, Math.round(expectedTau * 0.03));
-      let bestTau = -1;
-      let bestVal = -Infinity;
-      for (let i = 0; i < this.peakCount; i++) {
-        const tau = peaks[i];
-        if (Math.abs(tau - expectedTau) <= tol) {
-          const val = this.nsdfBuffer[tau];
-          if (val > bestVal) {
-            bestVal = val;
-            bestTau = tau;
+      const candTau = this.findPeakNear(expectedTau);
+      if (candTau === -1) break;
+
+      const bestVal = this.nsdfBuffer[candTau];
+      const fLo = this.sampleRate / candTau;
+      if (
+        bestVal >= 0.85 &&
+        bestVal - this.nsdfBuffer[chosenTau] >= 0.02 &&
+        this.hasOddHarmonicSupport(len, fLo, fLo <= 135)
+      ) {
+        chosenTau = candTau;
+        movedDown = true;
+        continue;
+      }
+      break;
+    }
+
+    // 2. Октава ВВЕРХ: если резонанс деки (~100 Гц) или призвук соседа (110 Гц)
+    //    просадил пик B3/E4 ниже порога MPM и алгоритм упал на ложную субоктаву
+    //    (например B3 → 123.5 Гц / A2), проверяем половинную задержку: при
+    //    отсутствии нечётных гармоник у выбранной субоктавы возвращаем основной тон.
+    if (!movedDown) {
+      const halfExpected = Math.round(chosenTau / 2);
+      if (halfExpected >= minTau) {
+        const candTau = this.findPeakNear(halfExpected);
+        if (candTau !== -1 && this.nsdfBuffer[candTau] >= 0.55) {
+          const fLo = this.sampleRate / chosenTau;
+          const eEven =
+            this.goertzelEnergy(this.preprocessed, len, 2 * fLo) +
+            this.goertzelEnergy(this.preprocessed, len, 4 * fLo);
+          if (eEven > 0 && !this.hasOddHarmonicSupport(len, fLo, true)) {
+            chosenTau = candTau;
           }
         }
       }
-      if (bestTau === -1) break;
-
-      const chosenVal = this.nsdfBuffer[chosenTau];
-      if (bestVal >= 0.85 && bestVal - chosenVal >= 0.02) {
-        const fLo = this.sampleRate / bestTau;
-        const eOddUpper =
-          this.goertzelEnergy(this.preprocessed, len, 3 * fLo) +
-          this.goertzelEnergy(this.preprocessed, len, 5 * fLo);
-        const eEven =
-          this.goertzelEnergy(this.preprocessed, len, 2 * fLo) +
-          this.goertzelEnergy(this.preprocessed, len, 4 * fLo);
-        if (eOddUpper >= 0.015 * eEven) {
-          chosenTau = bestTau;
-          continue;
-        }
-      }
-      break;
     }
 
     if (this.nsdfBuffer[chosenTau] < quietMinClarity) {
