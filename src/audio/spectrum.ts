@@ -81,7 +81,10 @@ export function computeSpectrum(samples: Float32Array, sampleRate: number): Spec
  * Самый громкий пик в окне ±windowCents вокруг freq. Вершина у границы окна —
  * это склон чужого пика, а не свой пик; тихий пик — шум. В обоих случаях null.
  */
-export function findPeakNear(spectrum: Spectrum, freq: number, windowCents: number): SpectrumPeak | null {
+export function findPeakNear(
+  spectrum: Spectrum, freq: number, windowCents: number,
+  exclude?: { frequency: number; radiusHz: number }
+): SpectrumPeak | null {
   const { db, binHz } = spectrum;
   const ratio = Math.pow(2, windowCents / 1200);
   const lo = Math.max(1, Math.floor(freq / ratio / binHz));
@@ -91,6 +94,18 @@ export function findPeakNear(spectrum: Spectrum, freq: number, windowCents: numb
   let best = lo;
   for (let k = lo + 1; k <= hi; k++) {
     if (db[k] > db[best]) best = k;
+  }
+  if (exclude) {
+    // Для октавной пары самый громкий пик часто принадлежит нижней струне.
+    // Ищем отдельную вершину, отсекая слабые боковые лепестки окна Ханна.
+    const minDb = db[best] - 22;
+    best = -1;
+    for (let k = lo + 1; k < hi; k++) {
+      if (Math.abs(k * binHz - exclude.frequency) < exclude.radiusHz) continue;
+      if (db[k] < minDb || db[k] <= db[k - 1] || db[k] < db[k + 1]) continue;
+      if (best < 0 || db[k] > db[best]) best = k;
+    }
+    if (best < 0) return null;
   }
   if (best === lo || best === hi) return null;
 

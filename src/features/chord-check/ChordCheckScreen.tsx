@@ -4,6 +4,8 @@ import type { NotationSystem } from '../../domain/notes';
 import { formatNoteName, midiToPitch } from '../../domain/notes';
 import { OPEN_STRINGS_ID, getVoicingsForTuning, voicingLibraryKind } from '../../domain/chords';
 import { sharedAudioEngine } from '../../audio/audioEngine';
+import { OctavePairCapture } from '../../audio/octavePair';
+import { useLatest } from '../../ui/useLatest';
 import type { PitchEstimate } from '../../audio/dsp';
 import type { StringTuningStatus } from '../../audio/chordAnalyzer';
 import {
@@ -68,6 +70,8 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
     initChordStatuses(selectedVoicing, tuning, a4)
   );
   const [lastMatchedIndex, setLastMatchedIndex] = useState<number | null>(null);
+  const statusesRef = useLatest(stringStatuses);
+  const partners = useMemo(() => octavePartners(selectedVoicing, tuning), [selectedVoicing, tuning]);
 
   /**
    * До этого момента оценки после сброса игнорируются (D-4).
@@ -108,6 +112,7 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
   useEffect(() => {
     const gate = steadyGateRef.current;
     gate.reset();
+    const pairs = new OctavePairCapture();
     const unsubscribe = sharedAudioEngine.subscribe((estimate: PitchEstimate) => {
       if (analysisMode !== 'arpeggio') return;
       const now = performance.now();
@@ -118,17 +123,19 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
       const steadyFrequency = gate.push(estimate.frequency, now);
       if (steadyFrequency === null) return;
 
-      setStringStatuses(prev => {
-        const res = evaluateArpeggioNote(steadyFrequency, selectedVoicing, tuning, prev, inTuneThreshold, a4);
-        if (res.matchedIndex !== null) {
-          setLastMatchedIndex(res.matchedIndex);
-        }
-        return res.updatedStatuses;
-      });
+      const { matchedIndex, updatedStatuses } = evaluateArpeggioNote(
+        steadyFrequency, selectedVoicing, tuning, statusesRef.current, inTuneThreshold, a4
+      );
+      if (matchedIndex === null) return;
+      const partner = partners.get(matchedIndex);
+      setLastMatchedIndex(matchedIndex);
+      setStringStatuses(partner === undefined ? updatedStatuses : pairs.refine(
+        updatedStatuses, matchedIndex, partner, tuning, inTuneThreshold, now, sharedAudioEngine
+      ));
     });
 
     return unsubscribe;
-  }, [analysisMode, selectedVoicing, tuning, inTuneThreshold, a4]);
+  }, [analysisMode, selectedVoicing, tuning, inTuneThreshold, a4, partners, statusesRef]);
 
   // Захват удара: подписка живёт, пока идёт захват. Таймер нужен, чтобы
   // сдаться по таймауту, даже когда кадры не приходят (вкладка в фоне).
@@ -224,11 +231,6 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
   })();
   const announcement = useThrottledAnnouncement(announcementText, CHORD_ANNOUNCE_INTERVAL_MS);
 
-  const hasOctavePairs = useMemo(
-    () => octavePartners(selectedVoicing, tuning).size > 0,
-    [selectedVoicing, tuning]
-  );
-
   return (
     <div className="chk-screen">
       {/* Заголовок */}
@@ -321,10 +323,10 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
             обертоны совпадают с чужими. Такие струны проверьте в тюнере или перебором.
           </span>
         )}
-        {hasOctavePairs && analysisMode === 'arpeggio' && (
+        {partners.size > 0 && analysisMode === 'arpeggio' && (
           <span data-testid="cc-octave-hint" className="chk-note">
-            Струны октавной пары (E2/E3, A2/A3, D3/D4, G3/G4) звучат вместе, и в переборе слышна одна из них.
-            Вторую проверьте в тюнере, придержав соседнюю.
+            Дайте октавной паре прозвучать около секунды. Если вторая струна не измеряется отдельно,
+            проверьте её в тюнере, приглушив соседнюю.
           </span>
         )}
       </div>
