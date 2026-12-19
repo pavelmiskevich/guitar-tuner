@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import type { Tuning, StringSpec } from '../../domain/tunings';
-import { findClosestString } from '../../domain/tunings';
+import { findClosestString, openStringRange } from '../../domain/tunings';
 import type { NotationSystem } from '../../domain/notes';
 import { midiToFrequency, calculateCents, formatNoteName } from '../../domain/notes';
 import { sharedAudioEngine } from '../../audio/audioEngine';
 import type { PitchEstimate } from '../../audio/dsp';
+import { DEFAULT_MIN_RMS_DB, TUNER_MIN_RMS_DB } from '../../audio/dsp';
 import { playGuitarString } from '../../audio/synth';
 import { useMicrophone } from '../../audio/useMicrophone';
 import { MicBar, MicErrorBanner } from '../../ui/MicBar';
@@ -39,6 +40,8 @@ import {
 const AUTO_ADVANCE_AFTER_STABLE_MS = 800;
 /** Как часто скринридер может зачитывать показания тюнера. */
 const TUNER_ANNOUNCE_INTERVAL_MS = 1500;
+/** Верхняя граница шкалы VU-метра, dBFS (пол — порог тишины тюнера). */
+const VU_MAX_DB = -10;
 
 /** Округление до шага отображения: равные значения React не перерисовывает. */
 function roundTo(value: number, step: number): number {
@@ -89,10 +92,13 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
   // изменении, иначе шум в доли децибела перерисовывал весь экран на каждом кадре.
   const shownLevelDbRef = useRef(-100);
 
+  const quietRange = React.useMemo(() => openStringRange(tuning, a4), [tuning, a4]);
+
   // Хранилище актуальных настроек для обработчика аудиопотока
   const latestConfigRef = useLatest({
     tuning,
     a4,
+    quietRange,
     inTuneThreshold,
     lockedStringIndex,
     autoAdvance,
@@ -144,6 +150,7 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
 
   // Подписка на глобальный AudioEngine
   useEffect(() => {
+    sharedAudioEngine.setMinRmsDb(TUNER_MIN_RMS_DB);
     const unsubscribe = sharedAudioEngine.subscribe((estimate: PitchEstimate) => {
       // Порог в 1 дБ: на глаз шкала не меняется, а ререндеров становится в разы меньше.
       if (Math.abs(estimate.rms - shownLevelDbRef.current) >= 1) {
@@ -152,8 +159,12 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       }
       setIsClipping(estimate.isClipping);
 
-      // Проверка наличия распознаваемого тона
-      if (estimate.isSilent || estimate.frequency <= 0 || estimate.clarity < 0.40) {
+      // На тихом входе даже гул и высокие обертоны бывают периодическими.
+      // Отсекаем их после определения частоты, до сглаживания и выбора струны.
+      const { minFreq, maxFreq } = latestConfigRef.current.quietRange;
+      const outsideQuietRange = estimate.rms < DEFAULT_MIN_RMS_DB &&
+        (estimate.frequency < minFreq || estimate.frequency > maxFreq);
+      if (estimate.isSilent || estimate.frequency <= 0 || estimate.clarity < 0.40 || outsideQuietRange) {
         if (!soundDecayTimerRef.current) {
           soundDecayTimerRef.current = window.setTimeout(() => {
             setIsSoundActive(false);
@@ -232,6 +243,7 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
     });
 
     return () => {
+      sharedAudioEngine.setMinRmsDb(undefined);
       unsubscribe();
       if (stableTimerRef.current) clearTimeout(stableTimerRef.current);
       if (soundDecayTimerRef.current) clearTimeout(soundDecayTimerRef.current);
@@ -250,8 +262,14 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       setIsSoundActive(false);
       setIsStableTuned(false);
       setMeasuredFreq(0);
+      setInputLevelDb(-100);
+      setIsClipping(false);
     }
   }
+
+  useEffect(() => {
+    if (!isListening) shownLevelDbRef.current = -100;
+  }, [isListening]);
 
   // Обработчики стабильны между кадрами: иначе мемоизированные чипы
   // перерисовывались бы вместе с экраном (#14).
@@ -338,7 +356,12 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       : null;
 
   // Заполнение VU-метра и его цвет: перегрузка, громкий сигнал, обычный.
-  const vuLevel = `${Math.max(0, Math.min(100, (inputLevelDb + 60) * 2))}%`;
+  // Пол шкалы совпадает с порогом тишины тюнера, чтобы фоновый шум не держал
+  // полосу постоянно заполненной.
+  const vuLevel = `${Math.max(
+    0,
+    Math.min(100, ((inputLevelDb - TUNER_MIN_RMS_DB) * 100) / (VU_MAX_DB - TUNER_MIN_RMS_DB))
+  )}%`;
   const vuFillClass = isClipping
     ? 'tun-vu-fill tun-vu-fill--clip'
     : inputLevelDb > -25
@@ -380,6 +403,7 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
           <div className="tun-vu-track">
             <div
               className={vuFillClass}
+              data-testid="tuner-vu-fill"
               style={{ '--tun-vu-level': vuLevel } as React.CSSProperties}
             />
           </div>

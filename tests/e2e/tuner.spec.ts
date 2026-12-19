@@ -71,6 +71,52 @@ test.describe('тюнер', () => {
     await expect(page.getByTestId('tuner-action')).toContainText('Сыграйте струну', { timeout: 5_000 });
   });
 
+  function inputLevel(page: import('@playwright/test').Page) {
+    const meter = page.getByTestId('tuner-vu-fill');
+    return meter.evaluate(el => parseFloat(getComputedStyle(el).getPropertyValue('--tun-vu-level')));
+  }
+
+  test('после двух щипков видит и показывает более тихую струну', async ({ page }) => {
+    await startMic(page);
+    for (const [note, db] of [['E2', -32], ['E2', -42], ['A2', -78], ['D3', -84]] as const) {
+      await page.evaluate(([name, gain]) => {
+        window.__fakeMic.setCents(name, 0);
+        window.__fakeMic.setLevel(gain);
+      }, [note, db] as const);
+      await expect(page.getByTestId('tuner-note')).toHaveText(note[0]);
+      await expect(page.getByTestId('tuner-action')).toContainText('В СТРОЕ');
+      await expect.poll(() => inputLevel(page)).toBeGreaterThan(0);
+      await page.evaluate(() => window.__fakeMic.silence());
+      await expect.poll(() => inputLevel(page)).toBe(0);
+      await expect(page.getByTestId('tuner-action')).toContainText('Сыграйте струну');
+    }
+  });
+
+  for (const hz of [50, 730]) {
+    test(`тихий сигнал ${hz} Гц виден на шкале, но не мешает настройке гитары`, async ({ page }) => {
+      const playQuiet = (freq: number) => page.evaluate(f => {
+        window.__fakeMic.setFrequency(f);
+        window.__fakeMic.setLevel(-78);
+      }, freq);
+      await startMic(page);
+      await playQuiet(noteFrequency('A2'));
+      const action = page.getByTestId('tuner-action');
+      await expect(page.getByTestId('tuner-note')).toHaveText('A');
+      await expect(action).toContainText('В СТРОЕ');
+
+      // Фон остаётся слышен и после затухания струны.
+      await playQuiet(hz);
+      await expect(action).toContainText('Сыграйте струну');
+      await expect.poll(() => inputLevel(page)).toBeGreaterThan(0);
+
+      // При смене строя нижняя граница должна сдвинуться вслед за басом.
+      await page.getByTestId('tuning-select').selectOption('bass-4');
+      await playQuiet(noteFrequency('E1'));
+      await expect(page.getByTestId('tuner-target')).toContainText('41.2 Гц');
+      await expect(action).toContainText('В СТРОЕ');
+    });
+  }
+
   test('сам определяет струну без ручного выбора', async ({ page }) => {
     await startMic(page);
     await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('G3'));

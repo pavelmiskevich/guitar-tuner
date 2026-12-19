@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { PitchDetector } from '../src/audio/dsp';
+import { PitchDetector, TUNER_MIN_RMS_DB } from '../src/audio/dsp';
 import { calculateCents } from '../src/domain/notes';
 
 /**
@@ -78,6 +78,93 @@ describe('PitchDetector (McLeod NSDF Algorithm)', () => {
 
     const centsError = calculateCents(estimate.frequency, targetFreq);
     expect(Math.abs(centsError)).toBeLessThan(1.0);
+  });
+
+  it('разбирает тихую струну до −86 dBFS только при повышенной чувствительности тюнера', () => {
+    const quiet = generateHarmonicBuffer(110, [0.00006, 0.00003, 0.000018], sampleRate, bufferSize);
+    expect(detector.detectPitch(quiet).isSilent).toBe(true);
+    const tone = detector.detectPitch(quiet, { minRmsDb: TUNER_MIN_RMS_DB });
+    expect(tone.isSilent).toBe(false);
+    expect(tone.rms).toBeLessThan(-85);
+    expect(tone.rms).toBeGreaterThan(TUNER_MIN_RMS_DB);
+    expect(tone.frequency).toBeCloseTo(110, 1);
+  });
+
+  it('отбрасывает почти неслышный тон, тихий шум комнаты и неясный сигнал', () => {
+    const faint = generateSineBuffer(110, sampleRate, bufferSize, 0.00001);
+    expect(detector.detectPitch(faint, { minRmsDb: TUNER_MIN_RMS_DB }).isSilent).toBe(true);
+
+    // Воспроизводимый белый и окрашенный (ФНЧ) шум комнаты в диапазоне −84…−88 dBFS.
+    let seed = 42;
+    const whiteNoise = new Float32Array(bufferSize);
+    const roomNoise = new Float32Array(bufferSize);
+    let smooth = 0;
+    for (let i = 0; i < bufferSize; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const sample = (seed / 2 ** 31 - 1) * 0.00008;
+      whiteNoise[i] = sample;
+      smooth += 0.15 * (sample * 4.5 - smooth);
+      roomNoise[i] = smooth;
+    }
+    const whiteEst = detector.detectPitch(whiteNoise, { minRmsDb: TUNER_MIN_RMS_DB });
+    expect(whiteEst.rms).toBeGreaterThan(TUNER_MIN_RMS_DB);
+    expect(whiteEst.rms).toBeLessThan(-83);
+    expect(whiteEst.frequency).toBe(0);
+
+    const roomEst = detector.detectPitch(roomNoise, { minRmsDb: TUNER_MIN_RMS_DB });
+    expect(roomEst.rms).toBeGreaterThan(TUNER_MIN_RMS_DB);
+    expect(roomEst.rms).toBeLessThan(-83);
+    expect(roomEst.frequency).toBe(0);
+
+    // Воспроизводимая смесь тона с шумом, прошедшая бы обычный порог ясности 0,4.
+    seed = 17;
+    const mixed = generateSineBuffer(110, sampleRate, bufferSize, 0.0001);
+    for (let i = 0; i < mixed.length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      mixed[i] += (seed / 2 ** 31 - 1) * 0.0001;
+    }
+    const normal = detector.detectPitch(mixed.map(x => x * 100));
+    expect(normal.clarity).toBeGreaterThan(0.4);
+    expect(detector.detectPitch(mixed, { minRmsDb: TUNER_MIN_RMS_DB }).frequency).toBe(0);
+  });
+
+  it('на тихом сигнале отбрасывает неясный основной тон вместо прыжка на октаву вниз', () => {
+    // 110 Гц + 73,33 Гц (2/3 от 110: cos = −0,5 и на τ0, и на 2τ0) + слабая
+    // субгармоника 55 Гц: на τ0 (110 Гц) NSDF ≈ 0,73 (≥ 0,85 · 0,80, но < 0,75),
+    // на 2τ0 (55 Гц) NSDF ≈ 0,80 (≥ 0,75). При подъёме порога выбора первого
+    // пика до 0,75 детектор пропускал бы τ0 и возвращал ложные ~55 Гц.
+    const quiet = new Float32Array(bufferSize);
+    for (let i = 0; i < bufferSize; i++) {
+      quiet[i] =
+        0.0001 * Math.sin((2 * Math.PI * 110 * i) / sampleRate) +
+        0.00004 * Math.sin((2 * Math.PI * (220 / 3) * i) / sampleRate) +
+        0.00002 * Math.sin((2 * Math.PI * 55 * i) / sampleRate);
+    }
+    const loud = detector.detectPitch(quiet.map(x => x * 100));
+    expect(loud.frequency).toBeGreaterThan(105);
+    expect(loud.frequency).toBeLessThan(115);
+    expect(loud.clarity).toBeLessThan(0.75);
+
+    const est = detector.detectPitch(quiet, { minRmsDb: TUNER_MIN_RMS_DB });
+    expect(est.isSilent).toBe(false);
+    expect(est.frequency).toBe(0);
+  });
+
+  it('не считает постоянное DC-смещение сигналом при измерении RMS и тихом пороге', () => {
+    const dcOnly = new Float32Array(bufferSize).fill(0.002); // −54 dBFS до снятия DC
+    const dcEst = detector.detectPitch(dcOnly, { minRmsDb: TUNER_MIN_RMS_DB });
+    expect(dcEst.isSilent).toBe(true);
+    expect(dcEst.rms).toBeLessThan(-95);
+
+    let seed = 17;
+    const noisyWithDc = generateSineBuffer(110, sampleRate, bufferSize, 0.0001);
+    for (let i = 0; i < noisyWithDc.length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      noisyWithDc[i] += (seed / 2 ** 31 - 1) * 0.0001 + 0.002;
+    }
+    const est = detector.detectPitch(noisyWithDc, { minRmsDb: TUNER_MIN_RMS_DB });
+    expect(est.rms).toBeLessThan(-65);
+    expect(est.frequency).toBe(0);
   });
 
   it('should identify silence for low RMS input', () => {

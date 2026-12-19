@@ -1,4 +1,4 @@
-import type { PitchEstimate } from './dsp';
+import type { DetectPitchOptions, PitchEstimate } from './dsp';
 import { ANALYSIS_LENGTH, PitchDetector, decimate, decimationFactor } from './dsp';
 
 /**
@@ -128,7 +128,7 @@ export class AudioEngine {
   private captureAnalyser: AnalyserNode | null = null;
   private captureBuffer = new Float32Array(CAPTURE_LENGTH);
   private detector: PitchDetector;
-  private pitchRange: PitchRange = DEFAULT_PITCH_RANGE;
+  private detectOptions: DetectPitchOptions = { ...DEFAULT_PITCH_RANGE };
   /** Во сколько раз прореживается вход: при 96/192 кГц кадр остаётся ~85 мс. */
   private decimation = 1;
   /** Кадр для детектора после прореживания. */
@@ -189,7 +189,16 @@ export class AudioEngine {
    * постоянная граница 40 Гц отрезала B0 пятиструнного баса и спущенную E1.
    */
   public setPitchRange(range: PitchRange): void {
-    this.pitchRange = range;
+    this.detectOptions.minFreq = range.minFreq;
+    this.detectOptions.maxFreq = range.maxFreq;
+  }
+
+  /**
+   * Порог тишины детектора, dBFS. Без аргумента возвращается обычный порог.
+   * Тюнер опускает его, чтобы слышать негромкую игру на ноутбучном микрофоне.
+   */
+  public setMinRmsDb(minRmsDb?: number): void {
+    this.detectOptions.minRmsDb = minRmsDb;
   }
 
   public isSuppressed(): boolean {
@@ -515,11 +524,7 @@ export class AudioEngine {
       // getFloatTimeDomainData заполнял его самыми старыми отсчётами — показания
       // запаздывали на лишние ~85 мс. decimate берёт последние отсчёты окна.
       decimate(this.timeDataArray, this.decimation, this.analysisFrame);
-      const estimate = this.detector.detectPitch(
-        this.analysisFrame,
-        this.pitchRange.minFreq,
-        this.pitchRange.maxFreq
-      );
+      const estimate = this.detector.detectPitch(this.analysisFrame, this.detectOptions);
       const sampleRate = this.audioContext?.sampleRate || 48000;
 
       for (const listener of this.listeners) {
