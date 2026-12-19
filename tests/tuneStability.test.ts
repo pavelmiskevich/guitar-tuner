@@ -132,11 +132,10 @@ describe('InTuneHold', () => {
     expect(h.isHolding(0, FRAME)).toBe(true);
     expect(h.isHolding(1, FRAME)).toBe(false);
 
-    h.update(0, true, 100);
-    h.update(0, true, 200);
-    expect(h.getProgress(200)).toBeCloseTo(0.5, 2);
+    const half = IN_TUNE_HOLD_MS / 2;
+    h.update(0, true, half);
+    expect(h.getProgress(half)).toBeCloseTo(0.5, 2);
 
-    h.update(0, true, 300);
     h.update(0, true, IN_TUNE_HOLD_MS);
     expect(h.getProgress(IN_TUNE_HOLD_MS)).toBe(1);
     expect(IN_TUNE_HYSTERESIS_CENTS).toBeGreaterThan(0);
