@@ -10,7 +10,7 @@
  */
 import type { Tuning } from './tunings';
 import { NOTE_NAMES } from './notes';
-import { INSTRUMENT_TYPES, MAX_STRING_MIDI, MIN_STRING_MIDI, STORAGE_KEYS, readSetting, writeSetting } from './storage';
+import { INSTRUMENT_TYPES, MAX_STRING_MIDI, MIN_STRING_MIDI, STORAGE_KEYS, tryReadSetting, writeSetting } from './storage';
 
 /** Проверка формы сохранённого строя: одна битая запись не должна ронять приложение. */
 export function isValidTuning(value: unknown): value is Tuning {
@@ -41,29 +41,36 @@ export function isValidTuning(value: unknown): value is Tuning {
   });
 }
 
-export function loadSavedCustomTunings(): Tuning[] {
-  const raw = readSetting(STORAGE_KEYS.customTunings);
-  if (!raw) return [];
+/** Только отсутствие ключа даёт пустой список. При сбое запрещаем перезапись (#104). */
+function readCustomTunings(): unknown[] | null {
+  const raw = tryReadSetting(STORAGE_KEYS.customTunings);
+  if (raw === undefined) return null;
+  if (raw === null) return [];
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    // Битую запись отбрасываем поштучно: одна испорченная строка в хранилище
-    // не должна лишать пользователя остальных сохранённых строёв.
-    return parsed.filter(isValidTuning);
+    return Array.isArray(parsed) ? parsed : null;
   } catch {
-    return [];
+    return null;
   }
 }
 
-/** Возвращает false, если хранилище недоступно или переполнено. */
-export function saveCustomTuning(tuning: Tuning): boolean {
-  const current = loadSavedCustomTunings().filter(t => t.id !== tuning.id);
-  current.push(tuning);
-  return writeSetting(STORAGE_KEYS.customTunings, JSON.stringify(current));
+export function loadSavedCustomTunings(): Tuning[] {
+  return readCustomTunings()?.filter(isValidTuning) ?? [];
 }
 
-/** Возвращает false, если хранилище недоступно или переполнено. */
+function updateCustomTuning(id: string, replacement?: Tuning): boolean {
+  const current = readCustomTunings();
+  if (current === null) return false;
+  // Нераспознанные записи не показываем, но и не удаляем при изменении другого строя.
+  const next = current.filter(t => !isValidTuning(t) || t.id !== id);
+  if (replacement) next.push(replacement);
+  return writeSetting(STORAGE_KEYS.customTunings, JSON.stringify(next));
+}
+
+export function saveCustomTuning(tuning: Tuning): boolean {
+  return updateCustomTuning(tuning.id, tuning);
+}
+
 export function deleteCustomTuning(tuningId: string): boolean {
-  const current = loadSavedCustomTunings().filter(t => t.id !== tuningId);
-  return writeSetting(STORAGE_KEYS.customTunings, JSON.stringify(current));
+  return updateCustomTuning(tuningId);
 }
