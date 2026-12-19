@@ -155,6 +155,8 @@
 /* Команда действия (FR-TN-18). Цвет рамки и текста — по тону показаний. */
 .tun-screen .tun-action {
   --tun-action-color: var(--ink-300);
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: center;
   gap: var(--s2);
@@ -171,6 +173,10 @@
   transition: all 150ms ease;
 }
 
+.tun-screen .tun-action--ref {
+  --tun-action-color: var(--brand);
+}
+
 .tun-screen .tun-action--in {
   --tun-action-color: var(--sig-in);
 }
@@ -181,6 +187,19 @@
 
 .tun-screen .tun-action--off {
   --tun-action-color: var(--sig-off);
+}
+
+/* Полоса удержания «В строе»: наглядно показывает, когда струна зафиксируется. */
+.tun-screen .tun-action-progress {
+  --tun-hold: 0%;
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  width: var(--tun-hold);
+  background: var(--sig-in);
+  transition: width 80ms linear;
+  pointer-events: none;
 }
 
 .tun-screen .tun-action-cents {

@@ -51,8 +51,8 @@ export const StringChips = React.memo(function StringChips({
 
         let state = 'idle';
         if (isSelected) state = 'active';
-        else if (isSounding) state = soundingState;
         else if (isTuned) state = 'done';
+        else if (isSounding) state = soundingState;
 
         const stateText = isTuned ? ', настроена' : state === 'off' ? ', не в строе' : '';
 

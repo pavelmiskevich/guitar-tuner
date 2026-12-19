@@ -187,6 +187,22 @@ test.describe('тюнер', () => {
     await expect(page.getByTestId('tuner-target')).toContainText('146.8 Гц');
   });
 
+  test('после выбора струны при включённом микрофоне показывает «Звучит эталон…» и быстро возвращается к приёму (#116)', async ({ page }) => {
+    await startMic(page);
+    await page.evaluate(() => window.__fakeMic.silence());
+    await expect(page.getByTestId('tuner-action')).toContainText('Сыграйте струну', { timeout: 5_000 });
+
+    // Нажатие на чип играет короткий эталон (~0,85 с + хвост ~0,2 с) и честно сообщает об этом.
+    await page.getByTestId('string-chip-6').click();
+    await expect(page.getByTestId('tuner-action')).toContainText('Звучит эталон');
+
+    // Через ~1,1 с микрофон снова активен — намного быстрее прежних 3,2 с, и первый щипок сразу виден.
+    await expect(page.getByTestId('tuner-action')).toContainText('Сыграйте 6-ю струну', { timeout: 2_500 });
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('E2'));
+    await expect(page.getByTestId('tuner-action')).toContainText('В СТРОЕ', { timeout: 4_000 });
+    await expect(page.getByTestId('string-chip-6')).toHaveAttribute('data-tuned', 'true');
+  });
+
   test('удерживает выбранную струну при сильном отклонении (#116)', async ({ page }) => {
     await startMic(page);
 

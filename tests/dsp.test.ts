@@ -210,6 +210,33 @@ describe('PitchDetector (McLeod NSDF Algorithm)', () => {
     expect(Math.abs(calculateCents(estimate.frequency, 110))).toBeLessThanOrEqual(0.5);
   });
 
+  it('не перескакивает на 2-ю гармонику E2 (164.8 Гц / D3) при слабом основном тоне (#116)', () => {
+    // Типичный спектр 6-й струны E2 через микрофон ноутбука: основной тон сильно ослаблен,
+    // 2-я и 4-я гармоники доминируют, а 3-я гармоника даёт отличие на периоде τ0.
+    const e2Dominant2nd = generateHarmonicBuffer(82.407, [0.05, 1.0, 0.2, 0.35, 0.08], sampleRate, bufferSize);
+    const est = detector.detectPitch(e2Dominant2nd);
+    expect(est.isSilent).toBe(false);
+    expect(Math.abs(calculateCents(est.frequency, 82.407))).toBeLessThanOrEqual(1.0);
+
+    // Даже при полностью подавленном основном тоне (missing fundamental) удерживает E2.
+    const e2MissingF0 = generateHarmonicBuffer(82.407, [0.0, 1.0, 0.18, 0.3], sampleRate, bufferSize);
+    const estMissing = detector.detectPitch(e2MissingF0);
+    expect(Math.abs(calculateCents(estMissing.frequency, 82.407))).toBeLessThanOrEqual(1.0);
+
+    // Тихий щипок E2 на затухании (−78 dBFS) с доминирующей 2-й гармоникой.
+    const quietE2 = generateHarmonicBuffer(82.407, [0.00001, 0.00015, 0.000035, 0.00005], sampleRate, bufferSize);
+    const estQuiet = detector.detectPitch(quietE2, { minRmsDb: TUNER_MIN_RMS_DB });
+    expect(estQuiet.isSilent).toBe(false);
+    expect(Math.abs(calculateCents(estQuiet.frequency, 82.407))).toBeLessThanOrEqual(1.0);
+
+    // Настоящая струна D3 (146.8 Гц) и E3 (164.8 Гц) при этом не занижаются на октаву.
+    for (const freq of [146.832, 164.814, 195.998, 246.942, 329.628]) {
+      const real = generateHarmonicBuffer(freq, [0.5, 0.4, 0.25, 0.15], sampleRate, bufferSize);
+      const realEst = detector.detectPitch(real);
+      expect(Math.abs(calculateCents(realEst.frequency, freq))).toBeLessThanOrEqual(1.0);
+    }
+  });
+
   it('should tolerate a DC offset in the input', () => {
     const buffer = generateSineBuffer(196.0, sampleRate, bufferSize);
     for (let i = 0; i < buffer.length; i++) buffer[i] += 0.15;

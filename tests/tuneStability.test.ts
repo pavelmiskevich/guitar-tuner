@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
   InTuneHold,
+  IN_TUNE_HYSTERESIS_CENTS,
   MedianSmoother,
   SteadyPitchGate,
+  TunerPitchFilter,
   IN_TUNE_HOLD_MS,
   MAX_FRAME_GAP_MS,
   STEADY_HOLD_MS,
@@ -119,6 +121,58 @@ describe('InTuneHold', () => {
       stable = h.update(0, true, t).stable;
     }
     expect(stable).toBe(true);
+  });
+
+  it('отдаёт прогресс удержания от 0 до 1 и сообщает isHolding для гистерезиса (#116)', () => {
+    const h = new InTuneHold();
+    expect(h.getProgress(0)).toBe(0);
+    expect(h.isHolding(0, 0)).toBe(false);
+
+    h.update(0, true, 0);
+    expect(h.isHolding(0, FRAME)).toBe(true);
+    expect(h.isHolding(1, FRAME)).toBe(false);
+
+    h.update(0, true, 100);
+    h.update(0, true, 200);
+    expect(h.getProgress(200)).toBeCloseTo(0.5, 2);
+
+    h.update(0, true, 300);
+    h.update(0, true, IN_TUNE_HOLD_MS);
+    expect(h.getProgress(IN_TUNE_HOLD_MS)).toBe(1);
+    expect(IN_TUNE_HYSTERESIS_CENTS).toBeGreaterThan(0);
+  });
+});
+
+describe('TunerPitchFilter (#116)', () => {
+  it('отсекает одиночный переходный всплеск атаки после паузы', () => {
+    const f = new TunerPitchFilter();
+    // Первый кадр — шумный щелчок медиатора на 240 Гц: наружу не выходит.
+    expect(f.push(240, 0)).toBeNull();
+    // Следующий кадр — настоящая струна E2 (82.5 Гц): не согласуется с 240, ждёт подтверждения.
+    expect(f.push(82.5, FRAME)).toBeNull();
+    // Второй согласованный кадр E2: фильтр открывается сразу на 82.4 Гц без броска вверх.
+    const out = f.push(82.4, FRAME * 2);
+    expect(out).not.toBeNull();
+    expect(out!).toBeCloseTo(82.4, 1);
+  });
+
+  it('плавно сглаживает мелкое дрожание и мгновенно реагирует на смену струны', () => {
+    const f = new TunerPitchFilter();
+    f.push(82.4, 0);
+    const first = f.push(82.4, FRAME);
+    expect(first).toBeCloseTo(82.4, 1);
+
+    // Одиночный октавный выброс гасится медианой.
+    const afterGlitch = f.push(164.8, FRAME * 2);
+    expect(afterGlitch!).toBeCloseTo(82.4, 1);
+
+    // Реальная смена струны на A2 (110 Гц) подхватывается быстро.
+    let t = FRAME * 2;
+    let out: number | null = null;
+    for (let i = 0; i < 4; i++) {
+      out = f.push(110, (t += FRAME));
+    }
+    expect(out!).toBeCloseTo(110, 1);
   });
 });
 

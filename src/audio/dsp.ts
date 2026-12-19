@@ -72,6 +72,7 @@ export class PitchDetector {
   private squarePrefix: Float64Array;
   private peakTaus: Int32Array;
   private peakCount = 0;
+  private harmonicTaus = new Int32Array(4);
   private correlator = new HeadCorrelator();
   private acf: Float64Array;
 
@@ -254,6 +255,51 @@ export class PitchDetector {
       if (this.nsdfBuffer[peaks[i]] >= threshold) {
         chosenTau = peaks[i];
         break;
+      }
+    }
+
+    // Защита от перескока на 2-ю/3-ю/4-ю гармонику басовых струн (E2 → 164.8 Гц / D3, A2 → 220 Гц):
+    // при спаде НЧ в микрофоне 2-я гармоника часто сильнее основного тона, и пик NSDF на
+    // τ0/2 переходит cutoffRate (0.85), хотя на истинном периоде τ0 все гармоники совпадают
+    // по фазе и корреляция заметно выше (#116). У настоящего тона без субгармоник NSDF(k·τ)
+    // не превышает NSDF(τ), поэтому проверяем, даёт ли кратная задержка заметный прирост.
+    const chosenVal = this.nsdfBuffer[chosenTau];
+    if (highestPeak >= 0.85) {
+      let familyBestVal = chosenVal;
+      let candCount = 1;
+      this.harmonicTaus[0] = chosenTau;
+
+      for (let k = 2; k <= 4; k++) {
+        const expectedTau = chosenTau * k;
+        if (expectedTau >= maxTau) break;
+        const tol = Math.max(2, Math.round(expectedTau * 0.03));
+        let bestTau = -1;
+        let bestVal = -Infinity;
+        for (let i = 0; i < this.peakCount; i++) {
+          const tau = peaks[i];
+          if (Math.abs(tau - expectedTau) <= tol) {
+            const val = this.nsdfBuffer[tau];
+            if (val > bestVal) {
+              bestVal = val;
+              bestTau = tau;
+            }
+          }
+        }
+        if (bestTau !== -1) {
+          this.harmonicTaus[candCount++] = bestTau;
+          if (bestVal > familyBestVal) familyBestVal = bestVal;
+        }
+      }
+
+      const octaveMargin = 0.03;
+      if (familyBestVal >= 0.85 && chosenVal < familyBestVal - octaveMargin) {
+        for (let j = 1; j < candCount; j++) {
+          const candTau = this.harmonicTaus[j];
+          if (this.nsdfBuffer[candTau] >= familyBestVal - octaveMargin) {
+            chosenTau = candTau;
+            break;
+          }
+        }
       }
     }
 
