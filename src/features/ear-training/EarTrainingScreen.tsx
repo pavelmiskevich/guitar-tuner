@@ -88,6 +88,8 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
 
   // Новый вопрос в текущем режиме; сам генератор — в domain/earTraining.ts.
   const generateNewQuestion = useCallback(() => {
+    timeouts.clearAll();
+    setIsPlayingSound(false);
     setIsAnswered(false);
     setSelectedOption(null);
     const q = generateEarQuestion(gameMode, tuning, notation, a4);

@@ -38,6 +38,62 @@ async function answerCorrectly(page: Page): Promise<number> {
   throw new Error('Ни один вариант не оказался правильным');
 }
 
+async function trackQuestionPlayback(page: Page) {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+  await page.goto('/#tab=ear-training');
+
+  const sources = await page.evaluateHandle(() => {
+    const starts = { count: 0 };
+    const originalStart = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (this: AudioBufferSourceNode, ...args: Parameters<typeof originalStart>) {
+      originalStart.apply(this, args);
+      starts.count++;
+    };
+    return starts;
+  });
+  await page.clock.runFor(1_000);
+  expect(await sources.evaluate(starts => starts.count)).toBe(1);
+  return () => sources.evaluate(starts => starts.count);
+}
+
+test('при быстрой смене режима звучит только последний вопрос (#86)', async ({ page }) => {
+  const countStarts = await trackQuestionPlayback(page);
+
+  await page.getByTestId('et-mode-quality').click();
+  await page.clock.runFor(50);
+  await page.getByTestId('et-mode-string').click();
+  await page.clock.runFor(1_000);
+
+  await expect(page.getByText('Какая струна прозвучала?')).toBeVisible();
+  expect(await countStarts()).toBe(2);
+  await expect(page.getByTestId('et-play')).toBeEnabled();
+});
+
+test('при замене вопроса отменяет остаток арпеджио и сбрасывает индикатор (#86)', async ({ page }, testInfo) => {
+  const countStarts = await trackQuestionPlayback(page);
+  const play = page.getByTestId('et-play');
+
+  await page.getByTestId('et-mode-quality').click();
+  await page.clock.runFor(160);
+  expect(await countStarts()).toBe(2);
+  await expect(play).toBeDisabled();
+
+  await page.getByTestId('et-mode-string').click();
+  await expect(play).toBeEnabled();
+  await page.clock.runFor(160);
+  await expect(play).toBeDisabled();
+  await page.clock.runFor(1_000);
+  expect(await countStarts()).toBe(3);
+  await expect(play).toBeEnabled();
+
+  await page.getByTestId('et-mode-quality').click();
+  const prefix = testInfo.project.use.isMobile ? 'nav-mobile' : 'nav-desktop';
+  await page.getByTestId(`${prefix}-tuner`).click();
+  await page.clock.runFor(1_000);
+  expect(await countStarts()).toBe(3);
+});
+
 test.describe('тренажёр слуха', () => {
   test.beforeEach(async ({ page }, testInfo) => {
     await page.goto('/');
