@@ -76,15 +76,18 @@ export function isOctaveGhostOfActive(
   freq: number,
   tuning: Tuning,
   a4: number,
-  activeString: StringSpec | null
+  activeString: StringSpec | null,
+  lastMeasuredFreq?: number
 ): boolean {
   if (!activeString || freq <= 0) return false;
-  const activeFreq = midiToFrequency(activeString.open.midi, a4);
-  const nearUpperOctave = Math.abs(calculateCents(freq, activeFreq * 2)) <= 60;
-  const nearLowerOctave = Math.abs(calculateCents(freq, activeFreq * 0.5)) <= 60;
+  const refFreq = lastMeasuredFreq && lastMeasuredFreq > 0
+    ? lastMeasuredFreq
+    : midiToFrequency(activeString.open.midi, a4);
+  const nearUpperOctave = Math.abs(calculateCents(freq, refFreq * 2)) <= 60;
+  const nearLowerOctave = Math.abs(calculateCents(freq, refFreq * 0.5)) <= 60;
   if (!nearUpperOctave && !nearLowerOctave) return false;
 
   const closest = findClosestString(freq, tuning.strings, a4);
   const distToClosest = Math.abs(calculateCents(freq, midiToFrequency(closest.open.midi, a4)));
-  return distToClosest > 120;
+  return distToClosest > 100;
 }

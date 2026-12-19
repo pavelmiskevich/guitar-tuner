@@ -81,6 +81,11 @@ describe('tunerMode — автоопределение и жёсткая фик�
       expect(isOctaveGhostOfActive(123.5, DEFAULT_TUNING, 440, b3)).toBe(true);
     });
 
+    it('отсекает октавный хвост спущенной A2 (105 → 210 Гц), не блокируя G3 (196 Гц)', () => {
+      expect(isOctaveGhostOfActive(210, DEFAULT_TUNING, 440, a2, 105)).toBe(true);
+      expect(isOctaveGhostOfActive(196, DEFAULT_TUNING, 440, a2, 105)).toBe(false);
+    });
+
     it('не блокирует реальный переход на G3, B3 или октавную пару 12-струнной гитары', () => {
       expect(isOctaveGhostOfActive(196, DEFAULT_TUNING, 440, a2)).toBe(false);
       expect(isOctaveGhostOfActive(246.9, DEFAULT_TUNING, 440, a2)).toBe(false);

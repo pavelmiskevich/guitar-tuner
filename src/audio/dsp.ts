@@ -239,12 +239,12 @@ export class PitchDetector {
     const eOddUpper =
       this.goertzelEnergy(this.preprocessed, len, 3 * fLo) +
       this.goertzelEnergy(this.preprocessed, len, 5 * fLo);
-    if (eOddUpper >= 0.015 * eEven) return true;
+    if (eOddUpper >= 0.005 * eEven) return true;
 
     if (allowF0Peak) {
       const binHz = this.sampleRate / len;
       const pF0 = this.goertzelEnergy(this.preprocessed, len, fLo);
-      if (pF0 + eOddUpper >= 0.015 * eEven) {
+      if (pF0 + eOddUpper >= 0.005 * eEven) {
         const pLeft = this.goertzelEnergy(this.preprocessed, len, fLo - binHz);
         const pRight = this.goertzelEnergy(this.preprocessed, len, fLo + binHz);
         if (pF0 > pLeft * 1.5 && pF0 > pRight * 1.5) return true;
@@ -349,9 +349,9 @@ export class PitchDetector {
       const bestVal = this.nsdfBuffer[candTau];
       const fLo = this.sampleRate / candTau;
       if (
-        bestVal >= 0.85 &&
-        bestVal - this.nsdfBuffer[chosenTau] >= 0.02 &&
-        this.hasOddHarmonicSupport(len, fLo, fLo <= 135)
+        bestVal >= 0.82 &&
+        bestVal - this.nsdfBuffer[chosenTau] >= 0.012 &&
+        this.hasOddHarmonicSupport(len, fLo, fLo <= 155)
       ) {
         chosenTau = candTau;
         movedDown = true;

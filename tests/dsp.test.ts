@@ -262,6 +262,8 @@ describe('PitchDetector (McLeod NSDF Algorithm)', () => {
     const cases: { label: string; harmonics: number[]; scale: number }[] = [
       { label: 'A2 [0.25, 1, 0, 0]', harmonics: [0.25, 1.0, 0, 0], scale: 0.2 },
       { label: 'A2 [0.15, 1, 0.05, 0.05]', harmonics: [0.15, 1.0, 0.05, 0.05], scale: 0.2 },
+      { label: 'A2 [0.08, 1, 0.08]', harmonics: [0.08, 1.0, 0.08], scale: 0.2 },
+      { label: 'A2 [0.07, 1, 0.05]', harmonics: [0.07, 1.0, 0.05], scale: 0.2 },
       { label: 'A2 тихо −78 dBFS [0.22, 1, 0.06]', harmonics: [0.22, 1.0, 0.06], scale: 0.00018 }
     ];
 
@@ -271,6 +273,23 @@ describe('PitchDetector (McLeod NSDF Algorithm)', () => {
       const est = detector.detectPitch(buf, { minRmsDb: TUNER_MIN_RMS_DB });
       expect(est.isSilent, label).toBe(false);
       expect(Math.abs(calculateCents(est.frequency, 110)), `${label}: получено ${est.frequency.toFixed(1)} Гц`).toBeLessThanOrEqual(1.0);
+    }
+  });
+
+  it('держит D3 (146.8 Гц) на затухании и не прыгает на 2-ю гармонику 293.7 Гц (#116)', () => {
+    const d3Freq = 146.832;
+    const cases: { label: string; harmonics: number[] }[] = [
+      { label: 'D3 [0.25, 1, 0.05]', harmonics: [0.25, 1.0, 0.05] },
+      { label: 'D3 [0.15, 1, 0.05]', harmonics: [0.15, 1.0, 0.05] },
+      { label: 'D3 [0.10, 1, 0.08]', harmonics: [0.10, 1.0, 0.08] }
+    ];
+
+    for (const { label, harmonics } of cases) {
+      const buf = generateHarmonicBuffer(d3Freq, harmonics, sampleRate, bufferSize);
+      for (let i = 0; i < bufferSize; i++) buf[i] *= 0.2;
+      const est = detector.detectPitch(buf, { minRmsDb: TUNER_MIN_RMS_DB });
+      expect(est.isSilent, label).toBe(false);
+      expect(Math.abs(calculateCents(est.frequency, d3Freq)), `${label}: получено ${est.frequency.toFixed(1)} Гц`).toBeLessThanOrEqual(1.0);
     }
   });
 
