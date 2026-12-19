@@ -266,6 +266,11 @@ button {
   border-color: var(--sig-off);
 }
 
+.schip[data-tuned="true"] small {
+  color: var(--sig-in);
+  font-weight: 600;
+}
+
 /* Баннеры и сообщения */
 .banner {
   display: flex;

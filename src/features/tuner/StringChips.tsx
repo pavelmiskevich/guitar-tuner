@@ -44,6 +44,7 @@ export const StringChips = React.memo(function StringChips({
     >
       {tuning.strings.map((str, idx) => {
         const isSelected = lockedStringIndex === idx;
+        const isTuned = tunedStrings.has(idx);
         const isSounding = soundingStringNumber === str.stringNumber && soundingState !== null;
         const strNoteName = formatNoteName(str.open.name, notation);
         const strFreq = midiToFrequency(str.open.midi, a4).toFixed(1);
@@ -51,9 +52,9 @@ export const StringChips = React.memo(function StringChips({
         let state = 'idle';
         if (isSelected) state = 'active';
         else if (isSounding) state = soundingState;
-        else if (tunedStrings.has(idx)) state = 'done';
+        else if (isTuned) state = 'done';
 
-        const stateText = state === 'done' ? ', настроена' : state === 'off' ? ', не в строе' : '';
+        const stateText = isTuned ? ', настроена' : state === 'off' ? ', не в строе' : '';
 
         return (
           // Кнопка эталона — соседка чипа, а не его потомок (#11): вложенная в
@@ -61,18 +62,22 @@ export const StringChips = React.memo(function StringChips({
           // скринридеру.
           <div key={str.stringNumber} className="tun-chip-cell">
             <button
+              type="button"
               className="schip"
               data-state={state}
+              data-tuned={isTuned ? 'true' : undefined}
               data-testid={`string-chip-${str.stringNumber}`}
               aria-pressed={isSelected}
               onClick={() => onChipClick(idx)}
-              title={`${str.stringNumber}-я струна: ${strNoteName}${str.open.octave} (${strFreq} Гц) · Нажмите для выбора и воспроизведения`}
+              title={`${str.stringNumber}-я струна: ${strNoteName}${str.open.octave} (${strFreq} Гц) · Нажмите, чтобы настраивать эту струну`}
             >
               {/* Имя кнопки — из видимой ноты и скрытых пояснений: голосовое
                   управление находит кнопку по тому, что написано на ней. */}
               <span className="sr-only">{str.stringNumber}-я струна, </span>
               <span>{strNoteName}{str.open.octave}</span>
-              <small className="mono" aria-hidden="true">{str.stringNumber}я</small>
+              <small className="mono" aria-hidden="true">
+                {isTuned ? `✓ ${str.stringNumber}я` : `${str.stringNumber}я`}
+              </small>
               <span className="sr-only">, {strFreq} Гц{stateText}</span>
             </button>
 
