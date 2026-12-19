@@ -237,6 +237,27 @@ describe('PitchDetector (McLeod NSDF Algorithm)', () => {
     }
   });
 
+  it('не сваливает 1-ю струну E4 на G3/D3/A2 при слабом резонансе деки или фоне (#116)', () => {
+    const e4Freq = 329.628;
+    const cases: { label: string; harmonics: number[]; interfereHz: number; ratio: number }[] = [
+      { label: 'обычная E4 + 10% 150 Гц', harmonics: [0.5, 0.4, 0.25], interfereHz: 150, ratio: 0.1 },
+      { label: 'обычная E4 + 10% 220 Гц', harmonics: [0.5, 0.4, 0.25], interfereHz: 220, ratio: 0.1 },
+      { label: 'обычная E4 + 20% 196 Гц', harmonics: [0.5, 0.4, 0.25], interfereHz: 196, ratio: 0.2 },
+      { label: 'E4 (2-я гармоника сильнее) + 25% 220 Гц', harmonics: [0.05, 1.0, 0.15, 0.2], interfereHz: 220, ratio: 0.25 },
+      { label: 'E4 (2-я гармоника сильнее) + 20% 200 Гц', harmonics: [0.05, 1.0, 0.15, 0.2], interfereHz: 200, ratio: 0.2 }
+    ];
+
+    for (const { label, harmonics, interfereHz, ratio } of cases) {
+      const buf = generateHarmonicBuffer(e4Freq, harmonics, sampleRate, bufferSize);
+      for (let i = 0; i < bufferSize; i++) {
+        buf[i] = (buf[i] + ratio * Math.sin((2 * Math.PI * interfereHz * i) / sampleRate)) * 0.2;
+      }
+      const est = detector.detectPitch(buf, { minRmsDb: TUNER_MIN_RMS_DB });
+      expect(est.isSilent, label).toBe(false);
+      expect(Math.abs(calculateCents(est.frequency, e4Freq)), `${label}: получено ${est.frequency.toFixed(1)} Гц`).toBeLessThan(25);
+    }
+  });
+
   it('should tolerate a DC offset in the input', () => {
     const buffer = generateSineBuffer(196.0, sampleRate, bufferSize);
     for (let i = 0; i < buffer.length; i++) buffer[i] += 0.15;

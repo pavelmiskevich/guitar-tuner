@@ -61,6 +61,16 @@ export function decimate(input: Float32Array, factor: number, output: Float32Arr
   }
 }
 
+/** Предвычисленное окно Ханна для точечной оценки гармоник (Гёрцель). */
+function buildHannWindow(len: number): Float32Array {
+  const win = new Float32Array(len);
+  const denom = Math.max(1, len - 1);
+  for (let i = 0; i < len; i++) {
+    win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / denom);
+  }
+  return win;
+}
+
 export class PitchDetector {
   private sampleRate: number;
   private cutoffRate: number;
@@ -72,7 +82,7 @@ export class PitchDetector {
   private squarePrefix: Float64Array;
   private peakTaus: Int32Array;
   private peakCount = 0;
-  private harmonicTaus = new Int32Array(4);
+  private hannWindow: Float32Array;
   private correlator = new HeadCorrelator();
   private acf: Float64Array;
 
@@ -83,6 +93,7 @@ export class PitchDetector {
     this.preprocessed = new Float32Array(bufferSize);
     this.squarePrefix = new Float64Array(bufferSize + 1);
     this.peakTaus = new Int32Array(Math.floor(bufferSize / 2) + 1);
+    this.hannWindow = buildHannWindow(bufferSize);
     this.acf = new Float64Array(bufferSize);
   }
 
@@ -93,7 +104,24 @@ export class PitchDetector {
     this.preprocessed = new Float32Array(len);
     this.squarePrefix = new Float64Array(len + 1);
     this.peakTaus = new Int32Array(Math.floor(len / 2) + 1);
+    this.hannWindow = buildHannWindow(len);
     this.acf = new Float64Array(len);
+  }
+
+  /** Энергия сигнала на заданной частоте (алгоритм Гёрцеля с окном Ханна). */
+  private goertzelEnergy(buffer: Float32Array, len: number, freq: number): number {
+    if (freq <= 0 || freq >= this.sampleRate * 0.45) return 0;
+    const omega = (2 * Math.PI * freq) / this.sampleRate;
+    const coeff = 2 * Math.cos(omega);
+    const win = this.hannWindow;
+    let s1 = 0;
+    let s2 = 0;
+    for (let i = 0; i < len; i++) {
+      const s0 = buffer[i] * win[i] + coeff * s1 - s2;
+      s2 = s1;
+      s1 = s0;
+    }
+    return s1 * s1 + s2 * s2 - coeff * s1 * s2;
   }
 
   /**
@@ -258,49 +286,45 @@ export class PitchDetector {
       }
     }
 
-    // Защита от перескока на 2-ю/3-ю/4-ю гармонику басовых струн (E2 → 164.8 Гц / D3, A2 → 220 Гц):
+    // Защита от перескока на 2-ю/4-ю гармонику басовых струн (E2 → 164.8 Гц / D3, A2 → 220 Гц):
     // при спаде НЧ в микрофоне 2-я гармоника часто сильнее основного тона, и пик NSDF на
-    // τ0/2 переходит cutoffRate (0.85), хотя на истинном периоде τ0 все гармоники совпадают
-    // по фазе и корреляция заметно выше (#116). У настоящего тона без субгармоник NSDF(k·τ)
-    // не превышает NSDF(τ), поэтому проверяем, даёт ли кратная задержка заметный прирост.
-    const chosenVal = this.nsdfBuffer[chosenTau];
-    if (highestPeak >= 0.85) {
-      let familyBestVal = chosenVal;
-      let candCount = 1;
-      this.harmonicTaus[0] = chosenTau;
-
-      for (let k = 2; k <= 4; k++) {
-        const expectedTau = chosenTau * k;
-        if (expectedTau >= maxTau) break;
-        const tol = Math.max(2, Math.round(expectedTau * 0.03));
-        let bestTau = -1;
-        let bestVal = -Infinity;
-        for (let i = 0; i < this.peakCount; i++) {
-          const tau = peaks[i];
-          if (Math.abs(tau - expectedTau) <= tol) {
-            const val = this.nsdfBuffer[tau];
-            if (val > bestVal) {
-              bestVal = val;
-              bestTau = tau;
-            }
-          }
-        }
-        if (bestTau !== -1) {
-          this.harmonicTaus[candCount++] = bestTau;
-          if (bestVal > familyBestVal) familyBestVal = bestVal;
-        }
-      }
-
-      const octaveMargin = 0.03;
-      if (familyBestVal >= 0.85 && chosenVal < familyBestVal - octaveMargin) {
-        for (let j = 1; j < candCount; j++) {
-          const candTau = this.harmonicTaus[j];
-          if (this.nsdfBuffer[candTau] >= familyBestVal - octaveMargin) {
-            chosenTau = candTau;
-            break;
+    // τ0/2 переходит cutoffRate (0.85). Проверяем только октавный шаг (k = 2, до двух раз)
+    // и требуем одновременного прироста NSDF И реальной энергии верхних нечётных гармоник
+    // (3·f0 и 5·f0): иначе посторонний резонанс деки/фон мог бы утянуть чистую E4 вниз
+    // на G3, D3 или A2 (#116).
+    for (let step = 0; step < 2; step++) {
+      const expectedTau = chosenTau * 2;
+      if (expectedTau >= maxTau) break;
+      const tol = Math.max(2, Math.round(expectedTau * 0.03));
+      let bestTau = -1;
+      let bestVal = -Infinity;
+      for (let i = 0; i < this.peakCount; i++) {
+        const tau = peaks[i];
+        if (Math.abs(tau - expectedTau) <= tol) {
+          const val = this.nsdfBuffer[tau];
+          if (val > bestVal) {
+            bestVal = val;
+            bestTau = tau;
           }
         }
       }
+      if (bestTau === -1) break;
+
+      const chosenVal = this.nsdfBuffer[chosenTau];
+      if (bestVal >= 0.85 && bestVal - chosenVal >= 0.02) {
+        const fLo = this.sampleRate / bestTau;
+        const eOddUpper =
+          this.goertzelEnergy(this.preprocessed, len, 3 * fLo) +
+          this.goertzelEnergy(this.preprocessed, len, 5 * fLo);
+        const eEven =
+          this.goertzelEnergy(this.preprocessed, len, 2 * fLo) +
+          this.goertzelEnergy(this.preprocessed, len, 4 * fLo);
+        if (eOddUpper >= 0.015 * eEven) {
+          chosenTau = bestTau;
+          continue;
+        }
+      }
+      break;
     }
 
     if (this.nsdfBuffer[chosenTau] < quietMinClarity) {
