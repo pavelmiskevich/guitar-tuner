@@ -1,5 +1,35 @@
+import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures/test-base';
-import { noteFrequency } from './fixtures/notes';
+import { centsOff, noteFrequency } from './fixtures/notes';
+
+const OPEN_STRINGS: [string, number][] = [['E2', 6], ['A2', 5], ['D3', 4], ['G3', 3], ['B3', 2], ['E4', 1]];
+
+async function setTolerance(page: Page, cents: 3 | 10) {
+  await page.getByTestId('settings-open').click();
+  await page.getByTestId(`settings-threshold-${cents}`).click();
+  await page.getByTestId('settings-close').click();
+}
+
+async function expectResultToFollowTolerance(page: Page, stringNumber: number, outsideStatus: 'Высоко' | 'Низко') {
+  const status = page.getByTestId(`cc-status-${stringNumber}`);
+  const complete = page.getByText('Аккорд звучит безупречно!');
+  await expect(status).toHaveText(/^В строе \([+-][5-9]\.\d¢\)$/);
+  await expect(complete).toBeVisible();
+  const measuredStatus = await status.innerText();
+
+  const mic = page.getByTestId('header-mic');
+  await mic.click();
+  await expect(mic).toHaveCount(0);
+
+  await setTolerance(page, 3);
+  await expect.soft(status).toHaveText(measuredStatus.replace('В строе', outsideStatus), { timeout: 2_000 });
+  await expect.soft(complete).toHaveCount(0, { timeout: 2_000 });
+
+  await setTolerance(page, 10);
+  await expect(status).toHaveText(measuredStatus);
+  await expect(complete).toBeVisible();
+  await expect(mic).toHaveCount(0);
+}
 
 test.describe('проверка аккорда', () => {
   test.beforeEach(async ({ page }, testInfo) => {
@@ -42,6 +72,21 @@ test.describe('проверка аккорда', () => {
     await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('E2'));
 
     await expect(page.getByTestId('cc-status-6')).toContainText('В строе', { timeout: 10_000 });
+  });
+
+  test('перебор пересчитывает измеренный аккорд при смене допуска (#76)', async ({ page }) => {
+    await setTolerance(page, 10);
+    await page.getByTestId('cc-mic-toggle').click();
+
+    for (const [note, stringNumber] of OPEN_STRINGS) {
+      const frequency = note === 'E2' ? centsOff(note, 7) : noteFrequency(note);
+      await page.evaluate((f) => window.__fakeMic.setFrequency(f), frequency);
+      const status = page.getByTestId(`cc-status-${stringNumber}`);
+      const expected = note === 'E2' ? /^В строе \(\+[5-9]\.\d¢\)$/ : /В строе/;
+      await expect(status).toHaveText(expected, { timeout: 10_000 });
+    }
+
+    await expectResultToFollowTolerance(page, 6, 'Высоко');
   });
 
   test('режим удара измеряет прозвучавшую струну', async ({ page }) => {
@@ -101,8 +146,6 @@ test.describe('проверка аккорда', () => {
 });
 
 test.describe('проверка аккорда: перебор подряд (#29)', () => {
-  const OPEN_STRINGS: [string, number][] = [['E2', 6], ['A2', 5], ['D3', 4], ['G3', 3], ['B3', 2], ['E4', 1]];
-
   test.beforeEach(async ({ page }, testInfo) => {
     await page.goto('/');
     const prefix = testInfo.project.use.isMobile ? 'nav-mobile' : 'nav-desktop';
@@ -188,6 +231,18 @@ test.describe('проверка аккорда: удар (#4)', () => {
     await expect(page.getByTestId('cc-status-2')).toContainText('Низко');
     await expect(page.getByTestId('cc-status-5')).toContainText('В строе');
     await expect(page.getByText('Аккорд звучит безупречно!')).toHaveCount(0);
+  });
+
+  test('удар пересчитывает измеренный аккорд при смене допуска (#76)', async ({ page }) => {
+    await setTolerance(page, 10);
+    await page.getByTestId('cc-strum-start').click();
+    await expect(page.getByTestId('cc-strum-waiting')).toBeVisible();
+    await strum(page, { C4: -7 });
+    await expect(page.getByTestId('cc-strum-start')).toContainText('Ударьте по всем струнам', { timeout: 8_000 });
+
+    await expectResultToFollowTolerance(page, 2, 'Низко');
+    await expect(page.getByTestId('cc-status-6')).toContainText('Глушится');
+    await expect(page.getByTestId('cc-status-3')).toHaveText('Отдельно не измеряется');
   });
 
   test('без удара захват сдаётся и подсказывает, что делать', async ({ page }) => {

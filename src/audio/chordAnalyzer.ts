@@ -72,6 +72,24 @@ export function chordProgress(statuses: StringTuningStatus[]): ChordProgress {
   return { measurable, tuned, unmeasured, complete: measurable > 0 && tuned === measurable };
 }
 
+function statusFromCents(cents: number, threshold: number): StringTuningStatus['status'] {
+  if (cents < -threshold) return 'low';
+  if (cents > threshold) return 'high';
+  return 'in-tune';
+}
+
+/** Пересчитывает оценку по сохранённому отклонению только для измеренных струн. */
+export function applyChordTolerance(
+  statuses: readonly StringTuningStatus[],
+  threshold: number
+): StringTuningStatus[] {
+  return statuses.map(string => {
+    if (string.measuredFreq <= 0) return string;
+    const status = statusFromCents(string.cents, threshold);
+    return status === string.status ? string : { ...string, status };
+  });
+}
+
 /**
  * Оценка ноты при понотном переборе (Режим A: Арпеджио)
  */
@@ -109,9 +127,7 @@ export function evaluateArpeggioNote(
     const targetFreq = midiToFrequency(targetPitch.midi, a4);
     const cents = calculateCents(measuredFreq, targetFreq);
 
-    let status: StringTuningStatus['status'] = 'in-tune';
-    if (cents < -inTuneThresholdCents) status = 'low';
-    else if (cents > inTuneThresholdCents) status = 'high';
+    const status = statusFromCents(cents, inTuneThresholdCents);
 
     // Струны в унисон (хоры 12-струнной: B3-B3, E4-E4) по звуку неразличимы.
     // Раньше совпадение доставалось только первой, вторая навсегда оставалась
@@ -274,8 +290,7 @@ export function analyzeChordSpectrum(
     }
 
     const cents = weightedMedian(deltas);
-    const status: StringTuningStatus['status'] =
-      cents < -inTuneThresholdCents ? 'low' : cents > inTuneThresholdCents ? 'high' : 'in-tune';
+    const status = statusFromCents(cents, inTuneThresholdCents);
     return {
       ...base,
       measuredFreq: model.targetFreq * Math.pow(2, cents / 1200),
