@@ -91,43 +91,53 @@
 /* — Опции: автоопределение струны и мастер настройки — */
 .tun-screen .tun-options {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
+  flex-direction: column;
+  gap: var(--s2);
   font-size: var(--fs-caption);
   color: var(--ink-300);
+}
+
+.tun-screen .tun-mode-controls {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
   flex-wrap: wrap;
+  gap: var(--s2) var(--s4);
+}
+
+.tun-screen .tun-flag {
+  display: inline-flex;
+  align-items: center;
   gap: var(--s2);
+  min-height: 28px;
+  font-size: var(--fs-body);
+  font-weight: 600;
+  color: var(--ink-050);
+  cursor: pointer;
+}
+
+.tun-screen .tun-flag-input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--brand);
+  cursor: pointer;
 }
 
 .tun-screen .tun-mode {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-.tun-screen .tun-mode-controls {
-  display: flex;
-  gap: var(--s3);
-  align-items: center;
-}
-
-.tun-screen .tun-master {
-  display: flex;
-  align-items: center;
-  gap: var(--s1);
-  cursor: pointer;
-}
-
-.tun-screen .tun-master-input {
-  accent-color: var(--brand);
-}
-
-.tun-screen .tun-reset {
-  color: var(--brand);
-  text-decoration: underline;
   font-size: var(--fs-caption);
-  min-height: 24px;
-  padding: 0 var(--s1);
+  color: var(--ink-300);
+}
+
+.tun-screen .tun-mode--locked {
+  color: var(--ink-100);
+}
+
+.tun-screen .tun-mode-icon {
+  flex-shrink: 0;
+  color: var(--brand);
 }
 
 /* — Центральный дисплей с нотой и аурой — */
@@ -145,6 +155,8 @@
 /* Команда действия (FR-TN-18). Цвет рамки и текста — по тону показаний. */
 .tun-screen .tun-action {
   --tun-action-color: var(--ink-300);
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: center;
   gap: var(--s2);
@@ -161,6 +173,10 @@
   transition: all 150ms ease;
 }
 
+.tun-screen .tun-action--ref {
+  --tun-action-color: var(--brand);
+}
+
 .tun-screen .tun-action--in {
   --tun-action-color: var(--sig-in);
 }
@@ -171,6 +187,19 @@
 
 .tun-screen .tun-action--off {
   --tun-action-color: var(--sig-off);
+}
+
+/* Полоса удержания «В строе»: наглядно показывает, когда струна зафиксируется. */
+.tun-screen .tun-action-progress {
+  --tun-hold: 0%;
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  width: var(--tun-hold);
+  background: var(--sig-in);
+  transition: width 80ms linear;
+  pointer-events: none;
 }
 
 .tun-screen .tun-action-cents {

@@ -61,6 +61,16 @@ export function decimate(input: Float32Array, factor: number, output: Float32Arr
   }
 }
 
+/** Предвычисленное окно Ханна для точечной оценки гармоник (Гёрцель). */
+function buildHannWindow(len: number): Float32Array {
+  const win = new Float32Array(len);
+  const denom = Math.max(1, len - 1);
+  for (let i = 0; i < len; i++) {
+    win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / denom);
+  }
+  return win;
+}
+
 export class PitchDetector {
   private sampleRate: number;
   private cutoffRate: number;
@@ -72,6 +82,7 @@ export class PitchDetector {
   private squarePrefix: Float64Array;
   private peakTaus: Int32Array;
   private peakCount = 0;
+  private hannWindow: Float32Array;
   private correlator = new HeadCorrelator();
   private acf: Float64Array;
 
@@ -82,6 +93,7 @@ export class PitchDetector {
     this.preprocessed = new Float32Array(bufferSize);
     this.squarePrefix = new Float64Array(bufferSize + 1);
     this.peakTaus = new Int32Array(Math.floor(bufferSize / 2) + 1);
+    this.hannWindow = buildHannWindow(bufferSize);
     this.acf = new Float64Array(bufferSize);
   }
 
@@ -92,7 +104,24 @@ export class PitchDetector {
     this.preprocessed = new Float32Array(len);
     this.squarePrefix = new Float64Array(len + 1);
     this.peakTaus = new Int32Array(Math.floor(len / 2) + 1);
+    this.hannWindow = buildHannWindow(len);
     this.acf = new Float64Array(len);
+  }
+
+  /** Энергия сигнала на заданной частоте (алгоритм Гёрцеля с окном Ханна). */
+  private goertzelEnergy(buffer: Float32Array, len: number, freq: number): number {
+    if (freq <= 0 || freq >= this.sampleRate * 0.45) return 0;
+    const omega = (2 * Math.PI * freq) / this.sampleRate;
+    const coeff = 2 * Math.cos(omega);
+    const win = this.hannWindow;
+    let s1 = 0;
+    let s2 = 0;
+    for (let i = 0; i < len; i++) {
+      const s0 = buffer[i] * win[i] + coeff * s1 - s2;
+      s2 = s1;
+      s1 = s0;
+    }
+    return s1 * s1 + s2 * s2 - coeff * s1 * s2;
   }
 
   /**
@@ -177,6 +206,53 @@ export class PitchDetector {
     }
   }
 
+  /** Сильнейший пик NSDF в окрестности ожидаемой задержки (±3%, но не менее 2 отсчётов). */
+  private findPeakNear(expectedTau: number): number {
+    const tol = Math.max(2, Math.round(expectedTau * 0.03));
+    let bestTau = -1;
+    let bestVal = -Infinity;
+    for (let i = 0; i < this.peakCount; i++) {
+      const tau = this.peakTaus[i];
+      if (Math.abs(tau - expectedTau) <= tol) {
+        const val = this.nsdfBuffer[tau];
+        if (val > bestVal) {
+          bestVal = val;
+          bestTau = tau;
+        }
+      }
+    }
+    return bestTau;
+  }
+
+  /**
+   * Есть ли у предполагаемого основного тона `fLo` спектральная поддержка
+   * нечётных гармоник (`3·fLo`, `5·fLo`, а для баса при `allowF0Peak` — также
+   * острый локальный пик на самой `fLo`, чтобы не путать основной тон с утечкой
+   * соседнего резонанса деки).
+   */
+  private hasOddHarmonicSupport(len: number, fLo: number, allowF0Peak: boolean): boolean {
+    const eEven =
+      this.goertzelEnergy(this.preprocessed, len, 2 * fLo) +
+      this.goertzelEnergy(this.preprocessed, len, 4 * fLo);
+    if (eEven <= 0) return false;
+
+    const eOddUpper =
+      this.goertzelEnergy(this.preprocessed, len, 3 * fLo) +
+      this.goertzelEnergy(this.preprocessed, len, 5 * fLo);
+    if (eOddUpper >= 0.005 * eEven) return true;
+
+    if (allowF0Peak) {
+      const binHz = this.sampleRate / len;
+      const pF0 = this.goertzelEnergy(this.preprocessed, len, fLo);
+      if (pF0 + eOddUpper >= 0.005 * eEven) {
+        const pLeft = this.goertzelEnergy(this.preprocessed, len, fLo - binHz);
+        const pRight = this.goertzelEnergy(this.preprocessed, len, fLo + binHz);
+        if (pF0 > pLeft * 1.5 && pF0 > pRight * 1.5) return true;
+      }
+    }
+    return false;
+  }
+
   /**
    * Поиск пиков NSDF выше порога с параболической интерполяцией
    */
@@ -254,6 +330,53 @@ export class PitchDetector {
       if (this.nsdfBuffer[peaks[i]] >= threshold) {
         chosenTau = peaks[i];
         break;
+      }
+    }
+
+    // Двусторонняя октавная защита со спектральной проверкой (#116):
+    // 1. Октава ВНИЗ: при затухании басовых струн (E2 → 164.8 Гц, A2 → 220 Гц)
+    //    2-я/4-я гармоника часто сильнее основного тона; понижаем только при
+    //    приросте NSDF ≥ 0.02 и наличии нечётных гармоник (для баса ≤ 135 Гц
+    //    допускается острый локальный пик на самой fLo, так как 3·fLo/5·fLo у A2
+    //    затухают раньше).
+    let movedDown = false;
+    for (let step = 0; step < 2; step++) {
+      const expectedTau = chosenTau * 2;
+      if (expectedTau >= maxTau) break;
+      const candTau = this.findPeakNear(expectedTau);
+      if (candTau === -1) break;
+
+      const bestVal = this.nsdfBuffer[candTau];
+      const fLo = this.sampleRate / candTau;
+      if (
+        bestVal >= 0.82 &&
+        bestVal - this.nsdfBuffer[chosenTau] >= 0.012 &&
+        this.hasOddHarmonicSupport(len, fLo, fLo <= 155)
+      ) {
+        chosenTau = candTau;
+        movedDown = true;
+        continue;
+      }
+      break;
+    }
+
+    // 2. Октава ВВЕРХ: если резонанс деки (~100 Гц) или призвук соседа (110 Гц)
+    //    просадил пик B3/E4 ниже порога MPM и алгоритм упал на ложную субоктаву
+    //    (например B3 → 123.5 Гц / A2), проверяем половинную задержку: при
+    //    отсутствии нечётных гармоник у выбранной субоктавы возвращаем основной тон.
+    if (!movedDown) {
+      const halfExpected = Math.round(chosenTau / 2);
+      if (halfExpected >= minTau) {
+        const candTau = this.findPeakNear(halfExpected);
+        if (candTau !== -1 && this.nsdfBuffer[candTau] >= 0.55) {
+          const fLo = this.sampleRate / chosenTau;
+          const eEven =
+            this.goertzelEnergy(this.preprocessed, len, 2 * fLo) +
+            this.goertzelEnergy(this.preprocessed, len, 4 * fLo);
+          if (eEven > 0 && !this.hasOddHarmonicSupport(len, fLo, true)) {
+            chosenTau = candTau;
+          }
+        }
       }
     }
 

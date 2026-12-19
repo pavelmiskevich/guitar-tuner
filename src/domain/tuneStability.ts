@@ -8,14 +8,32 @@
  */
 
 /** Сколько струна должна непрерывно пробыть в допуске, чтобы считаться настроенной. */
-export const IN_TUNE_HOLD_MS = 400;
+export const IN_TUNE_HOLD_MS = 250;
+
+/**
+ * Небольшой гистерезис на выходе из удержания «В строе», в центах.
+ *
+ * После входа в допуск (±5¢) живая гитарная струна естественно колеблется на 1–2¢.
+ * Без гистерезиса один кадр +5,3¢ на 350-й миллисекунде обнулял таймер удержания,
+ * и настройка засчитывалась только со второго-третьего щипка (#116).
+ */
+export const IN_TUNE_HYSTERESIS_CENTS = 2;
+
+/** Максимальный разброс между двумя первыми кадрами щипка, чтобы считать атаку устоявшейся. */
+const ATTACK_AGREE_CENTS = 80;
+
+/** Коэффициент плавного сглаживания частоты поверх медианы (меньше — спокойнее стрелка). */
+const SMOOTH_ALPHA = 0.45;
+
+/** Скачок больше этого порога сбрасывает сглаживание (смена струны или быстрый поворот колка). */
+const SMOOTH_SNAP_CENTS = 80;
 
 /**
  * Пауза между оценками, после которой прежние данные считаются устаревшими.
  * Пара пропущенных кадров (провал чёткости на затухании) удержание не рвёт,
  * а новый щипок после тишины начинает отсчёт заново.
  */
-export const MAX_FRAME_GAP_MS = 150;
+export const MAX_FRAME_GAP_MS = 250;
 
 /** Скользящая медиана: одиночный выброс не доходит до стрелки. */
 export class MedianSmoother {
@@ -42,6 +60,76 @@ export class MedianSmoother {
 
   reset(): void {
     this.values = [];
+    this.lastAt = -Infinity;
+  }
+}
+
+/**
+ * Фильтр высоты тона для живого экрана тюнера (#116).
+ *
+ * Соединяет три ступени:
+ * 1. Отсечка шумовой атаки: после паузы ждёт два согласованных кадра (в пределах
+ *    ±80 центов), чтобы случайный щелчок медиатора не бросал стрелку от «высоко» к «низко».
+ * 2. Скользящая медиана на 5 кадров — гасит одиночные выбросы и дребезг.
+ * 3. Мягкое экспоненциальное сглаживание в логарифмической шкале (центах) со
+ *    сбросом при реальной смене струны (> 80 центов), чтобы стрелка шла плавно.
+ */
+export class TunerPitchFilter {
+  private readonly median: MedianSmoother;
+  private pending: number | null = null;
+  private smoothed: number | null = null;
+  private lastAt = -Infinity;
+
+  constructor(medianSize = 5) {
+    this.median = new MedianSmoother(medianSize);
+  }
+
+  /** Возвращает сглаженную частоту или null, пока атака нового щипка ещё не устоялась. */
+  push(frequency: number, now: number): number | null {
+    const stale = now - this.lastAt > MAX_FRAME_GAP_MS;
+    this.lastAt = now;
+
+    if (stale) {
+      this.median.reset();
+      this.smoothed = null;
+      this.pending = frequency;
+      return null;
+    }
+
+    if (this.smoothed === null) {
+      if (this.pending === null) {
+        this.pending = frequency;
+        return null;
+      }
+      const diffCents = Math.abs(1200 * Math.log2(frequency / this.pending));
+      if (diffCents > ATTACK_AGREE_CENTS) {
+        // Предыдущий кадр был переходным всплеском атаки — начинаем с текущего.
+        this.pending = frequency;
+        return null;
+      }
+      // Два соседних кадра совпали: разогреваем медиану обоими и выходим на плавный режим.
+      this.median.push(this.pending, now - 1);
+      const med = this.median.push(frequency, now);
+      this.pending = null;
+      this.smoothed = med;
+      return med;
+    }
+
+    const med = this.median.push(frequency, now);
+    const jumpCents = Math.abs(1200 * Math.log2(med / this.smoothed));
+    if (jumpCents > SMOOTH_SNAP_CENTS) {
+      this.smoothed = med;
+    } else {
+      // Интерполяция в логарифмической шкале (линейно по центам).
+      this.smoothed = this.smoothed * Math.pow(med / this.smoothed, SMOOTH_ALPHA);
+    }
+    return this.smoothed;
+  }
+
+  reset(): void {
+    this.median.reset();
+    this.pending = null;
+    this.smoothed = null;
     this.lastAt = -Infinity;
   }
 }
@@ -86,6 +174,18 @@ export class InTuneHold {
     const wasStable = this.stable;
     this.stable = now - this.since >= this.holdMs;
     return { stable: this.stable, justBecameStable: this.stable && !wasStable };
+  }
+
+  /** Идёт ли сейчас непрерывное удержание указанной струны (для гистерезиса допуска). */
+  isHolding(key: number, now: number): boolean {
+    return this.key === key && this.since !== null && now - this.lastAt <= MAX_FRAME_GAP_MS;
+  }
+
+  /** Прогресс удержания «В строе» (0..1) для наглядной шкалы заполнения. */
+  getProgress(now: number): number {
+    if (this.stable) return 1;
+    if (this.since === null || now - this.lastAt > MAX_FRAME_GAP_MS) return 0;
+    return Math.max(0, Math.min(1, (now - this.since) / this.holdMs));
   }
 
   reset(): void {

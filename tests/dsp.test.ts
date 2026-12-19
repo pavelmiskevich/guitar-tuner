@@ -210,6 +210,102 @@ describe('PitchDetector (McLeod NSDF Algorithm)', () => {
     expect(Math.abs(calculateCents(estimate.frequency, 110))).toBeLessThanOrEqual(0.5);
   });
 
+  it('не перескакивает на 2-ю гармонику E2 (164.8 Гц / D3) при слабом основном тоне (#116)', () => {
+    // Типичный спектр 6-й струны E2 через микрофон ноутбука: основной тон сильно ослаблен,
+    // 2-я и 4-я гармоники доминируют, а 3-я гармоника даёт отличие на периоде τ0.
+    const e2Dominant2nd = generateHarmonicBuffer(82.407, [0.05, 1.0, 0.2, 0.35, 0.08], sampleRate, bufferSize);
+    const est = detector.detectPitch(e2Dominant2nd);
+    expect(est.isSilent).toBe(false);
+    expect(Math.abs(calculateCents(est.frequency, 82.407))).toBeLessThanOrEqual(1.0);
+
+    // Даже при полностью подавленном основном тоне (missing fundamental) удерживает E2.
+    const e2MissingF0 = generateHarmonicBuffer(82.407, [0.0, 1.0, 0.18, 0.3], sampleRate, bufferSize);
+    const estMissing = detector.detectPitch(e2MissingF0);
+    expect(Math.abs(calculateCents(estMissing.frequency, 82.407))).toBeLessThanOrEqual(1.0);
+
+    // Тихий щипок E2 на затухании (−78 dBFS) с доминирующей 2-й гармоникой.
+    const quietE2 = generateHarmonicBuffer(82.407, [0.00001, 0.00015, 0.000035, 0.00005], sampleRate, bufferSize);
+    const estQuiet = detector.detectPitch(quietE2, { minRmsDb: TUNER_MIN_RMS_DB });
+    expect(estQuiet.isSilent).toBe(false);
+    expect(Math.abs(calculateCents(estQuiet.frequency, 82.407))).toBeLessThanOrEqual(1.0);
+
+    // Настоящая струна D3 (146.8 Гц) и E3 (164.8 Гц) при этом не занижаются на октаву.
+    for (const freq of [146.832, 164.814, 195.998, 246.942, 329.628]) {
+      const real = generateHarmonicBuffer(freq, [0.5, 0.4, 0.25, 0.15], sampleRate, bufferSize);
+      const realEst = detector.detectPitch(real);
+      expect(Math.abs(calculateCents(realEst.frequency, freq))).toBeLessThanOrEqual(1.0);
+    }
+  });
+
+  it('не сваливает 1-ю струну E4 на G3/D3/A2 при слабом резонансе деки или фоне (#116)', () => {
+    const e4Freq = 329.628;
+    const cases: { label: string; harmonics: number[]; interfereHz: number; ratio: number }[] = [
+      { label: 'обычная E4 + 10% 150 Гц', harmonics: [0.5, 0.4, 0.25], interfereHz: 150, ratio: 0.1 },
+      { label: 'обычная E4 + 10% 220 Гц', harmonics: [0.5, 0.4, 0.25], interfereHz: 220, ratio: 0.1 },
+      { label: 'обычная E4 + 20% 196 Гц', harmonics: [0.5, 0.4, 0.25], interfereHz: 196, ratio: 0.2 },
+      { label: 'E4 (2-я гармоника сильнее) + 25% 220 Гц', harmonics: [0.05, 1.0, 0.15, 0.2], interfereHz: 220, ratio: 0.25 },
+      { label: 'E4 (2-я гармоника сильнее) + 20% 200 Гц', harmonics: [0.05, 1.0, 0.15, 0.2], interfereHz: 200, ratio: 0.2 }
+    ];
+
+    for (const { label, harmonics, interfereHz, ratio } of cases) {
+      const buf = generateHarmonicBuffer(e4Freq, harmonics, sampleRate, bufferSize);
+      for (let i = 0; i < bufferSize; i++) {
+        buf[i] = (buf[i] + ratio * Math.sin((2 * Math.PI * interfereHz * i) / sampleRate)) * 0.2;
+      }
+      const est = detector.detectPitch(buf, { minRmsDb: TUNER_MIN_RMS_DB });
+      expect(est.isSilent, label).toBe(false);
+      expect(Math.abs(calculateCents(est.frequency, e4Freq)), `${label}: получено ${est.frequency.toFixed(1)} Гц`).toBeLessThan(25);
+    }
+  });
+
+  it('держит A2 (110 Гц) на затухании со слабыми 3-й/5-й гармониками и не уходит на 220 Гц (#116)', () => {
+    const cases: { label: string; harmonics: number[]; scale: number }[] = [
+      { label: 'A2 [0.25, 1, 0, 0]', harmonics: [0.25, 1.0, 0, 0], scale: 0.2 },
+      { label: 'A2 [0.15, 1, 0.05, 0.05]', harmonics: [0.15, 1.0, 0.05, 0.05], scale: 0.2 },
+      { label: 'A2 [0.08, 1, 0.08]', harmonics: [0.08, 1.0, 0.08], scale: 0.2 },
+      { label: 'A2 [0.07, 1, 0.05]', harmonics: [0.07, 1.0, 0.05], scale: 0.2 },
+      { label: 'A2 тихо −78 dBFS [0.22, 1, 0.06]', harmonics: [0.22, 1.0, 0.06], scale: 0.00018 }
+    ];
+
+    for (const { label, harmonics, scale } of cases) {
+      const buf = generateHarmonicBuffer(110, harmonics, sampleRate, bufferSize);
+      for (let i = 0; i < bufferSize; i++) buf[i] *= scale;
+      const est = detector.detectPitch(buf, { minRmsDb: TUNER_MIN_RMS_DB });
+      expect(est.isSilent, label).toBe(false);
+      expect(Math.abs(calculateCents(est.frequency, 110)), `${label}: получено ${est.frequency.toFixed(1)} Гц`).toBeLessThanOrEqual(1.0);
+    }
+  });
+
+  it('держит D3 (146.8 Гц) на затухании и не прыгает на 2-ю гармонику 293.7 Гц (#116)', () => {
+    const d3Freq = 146.832;
+    const cases: { label: string; harmonics: number[] }[] = [
+      { label: 'D3 [0.25, 1, 0.05]', harmonics: [0.25, 1.0, 0.05] },
+      { label: 'D3 [0.15, 1, 0.05]', harmonics: [0.15, 1.0, 0.05] },
+      { label: 'D3 [0.10, 1, 0.08]', harmonics: [0.10, 1.0, 0.08] }
+    ];
+
+    for (const { label, harmonics } of cases) {
+      const buf = generateHarmonicBuffer(d3Freq, harmonics, sampleRate, bufferSize);
+      for (let i = 0; i < bufferSize; i++) buf[i] *= 0.2;
+      const est = detector.detectPitch(buf, { minRmsDb: TUNER_MIN_RMS_DB });
+      expect(est.isSilent, label).toBe(false);
+      expect(Math.abs(calculateCents(est.frequency, d3Freq)), `${label}: получено ${est.frequency.toFixed(1)} Гц`).toBeLessThanOrEqual(1.0);
+    }
+  });
+
+  it('не сбрасывает 2-ю струну B3 (246.9 Гц) на A2 при резонансе корпуса или призвуке 110/147 Гц (#116)', () => {
+    const b3Freq = 246.942;
+    for (const interfereHz of [100, 110, 146.832]) {
+      const buf = generateHarmonicBuffer(b3Freq, [0.6, 0.4, 0.25], sampleRate, bufferSize);
+      for (let i = 0; i < bufferSize; i++) {
+        buf[i] = (buf[i] + 0.3 * Math.sin((2 * Math.PI * interfereHz * i) / sampleRate)) * 0.2;
+      }
+      const est = detector.detectPitch(buf, { minRmsDb: TUNER_MIN_RMS_DB });
+      expect(est.isSilent).toBe(false);
+      expect(Math.abs(calculateCents(est.frequency, b3Freq)), `B3 + ${interfereHz} Гц: получено ${est.frequency.toFixed(1)} Гц`).toBeLessThan(25);
+    }
+  });
+
   it('should tolerate a DC offset in the input', () => {
     const buffer = generateSineBuffer(196.0, sampleRate, bufferSize);
     for (let i = 0; i < buffer.length; i++) buffer[i] += 0.15;
