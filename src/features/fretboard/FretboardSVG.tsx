@@ -89,7 +89,6 @@ export const FretboardSVG: React.FC<FretboardSVGProps> = ({
   };
 
   const getFretMidX = (fretNum: number) => {
-    if (fretNum === 0) return nutWidth / 2;
     const currentX = getFretX(fretNum);
     const prevX = getFretX(fretNum - 1);
     return (currentX + prevX) / 2;
