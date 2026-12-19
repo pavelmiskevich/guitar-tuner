@@ -67,6 +67,36 @@ describe('PitchDetector (McLeod NSDF Algorithm)', () => {
     });
   });
 
+  describe.each([44100, 48000])('Верхняя граница при %i Гц', (rate) => {
+    const highDetector = new PitchDetector(rate, bufferSize);
+
+    it.each([
+      ['C6', 1046.50],
+      ['C#6', 1108.73],
+      ['E6', 1318.51],
+      ['около границы 1400 Гц', 1399]
+    ] as const)('определяет %s по первому допустимому пику', (_note, targetFreq) => {
+      const buffer = generateSineBuffer(targetFreq, rate, bufferSize, 0.1);
+      const estimate = highDetector.detectPitch(buffer, 40, 1400);
+
+      expect(Math.abs(calculateCents(estimate.frequency, targetFreq))).toBeLessThan(0.5);
+    });
+  });
+
+  it('пропускает высокий пик гармоники внутри области нулевой задержки', () => {
+    const harmonics = new Array<number>(20).fill(0);
+    harmonics[0] = 0.5;
+    harmonics[19] = 0.15; // Добавляет пик около 1000 Гц до первого пересечения нуля.
+    const buffer = generateHarmonicBuffer(50, harmonics, sampleRate, bufferSize);
+
+    const narrow = detector.detectPitch(buffer, 40, 100);
+    const wide = detector.detectPitch(buffer, 40, 1400);
+
+    expect(narrow.frequency).toBeGreaterThan(45);
+    expect(narrow.frequency).toBeLessThan(55);
+    expect(wide.frequency).toBe(narrow.frequency);
+  });
+
   it('should correctly detect pitch for complex harmonic timbre', () => {
     // 1-я, 2-я, 3-я, 4-я гармоники со спадом амплитуды
     const targetFreq = 110.0; // A2
