@@ -282,7 +282,7 @@ export class PitchDetector {
     this.computeNSDF(this.preprocessed, len, maxTau);
 
     // Правило MPM: на каждую положительную область — один ключевой максимум
-    // (наивысшая точка), а не все локальные максимумы. Рябь на подъёме основной
+    // (самый высокий локальный пик). Рябь на подъёме основной
     // области иначе попадала в список первым пиком и выбор «первый выше порога»
     // давал частоту вне полутона (#121).
     const peaks = this.peakTaus;
@@ -295,25 +295,24 @@ export class PitchDetector {
       const val = this.nsdfBuffer[tau];
       const prev = this.nsdfBuffer[tau - 1];
 
-      if (!isPositive) {
-        if (val > 0 && prev <= 0) {
-          isPositive = true;
-          regionMaxTau = tau;
-          regionMaxVal = val;
-        }
-      } else if (val <= 0) {
+      if (val <= 0) {
+        if (regionMaxTau !== -1) peaks[this.peakCount++] = regionMaxTau;
         isPositive = false;
-        peaks[this.peakCount++] = regionMaxTau;
-      } else if (val > regionMaxVal) {
+        regionMaxTau = -1;
+        regionMaxVal = 0;
+        continue;
+      }
+
+      if (prev <= 0) isPositive = true;
+      // Проверяем и правого соседа: на границе maxTau область может
+      // всё ещё расти, а интерполяция на склоне даёт ложную частоту.
+      if (isPositive && val > regionMaxVal && val > prev && val >= this.nsdfBuffer[tau + 1]) {
         regionMaxTau = tau;
         regionMaxVal = val;
       }
     }
 
-    if (isPositive) {
-      // Область, не завершившаяся до maxTau (низкая частота у границы кадра).
-      peaks[this.peakCount++] = regionMaxTau;
-    }
+    if (regionMaxTau !== -1) peaks[this.peakCount++] = regionMaxTau;
 
     if (this.peakCount === 0) {
       return { frequency: 0, clarity: 0, rms: rmsDb, isSilent: false, isClipping };

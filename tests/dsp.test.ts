@@ -237,6 +237,15 @@ describe('PitchDetector (McLeod NSDF Algorithm)', () => {
     }
   });
 
+  it('у нижней границы принимает вершину NSDF, но не оборванный подъём (#121)', () => {
+    const atLimit = detector.detectPitch(generateSineBuffer(40, sampleRate, bufferSize), { minFreq: 40 });
+    expect(atLimit.frequency).toBeCloseTo(40, 2);
+
+    const belowLimit = generateSineBuffer(36, sampleRate, bufferSize);
+    expect(detector.detectPitch(belowLimit, { minFreq: 40 }).frequency).toBe(0);
+    expect(detector.detectPitch(belowLimit, { minFreq: 30 }).frequency).toBeCloseTo(36, 2);
+  });
+
   it('не берёт ложный пик на подъёме основной области NSDF при сильной верхней гармонике (#121)', () => {
     // Воспроизведение из issue: E2 82.407 Гц + 12-я гармоника 989 Гц (−14 дБ).
     // Рябь на подъёме основной положительной области NSDF давала локальный
