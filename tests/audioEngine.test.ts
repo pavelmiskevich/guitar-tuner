@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AudioEngineStatus } from '../src/audio/audioEngine';
 import { AudioEngine, CAPTURE_LENGTH, MicInterruptedError } from '../src/audio/audioEngine';
+import { acquireAudioContext } from '../src/audio/context';
 
 /**
  * Модульные тесты жизненного цикла микрофона (#8).
@@ -150,7 +151,9 @@ beforeEach(() => {
   vi.stubGlobal('cancelAnimationFrame', vi.fn());
 });
 
-afterEach(() => {
+afterEach(async () => {
+  for (const ctx of FakeAudioContext.instances) ctx.externalState('closed');
+  await flush();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -166,6 +169,63 @@ async function lastStream(): Promise<FakeStream> {
   if (!result) throw new Error('getUserMedia не вызывался');
   return (await result.value) as FakeStream;
 }
+
+describe('Общий аудиоконтекст (#16)', () => {
+  it('микрофон в фоне не прерывает воспроизведение, после него засыпает', async () => {
+    const engine = new AudioEngine();
+    await engine.start();
+    const playback = acquireAudioContext();
+    const ctx = lastContext();
+    expect(FakeAudioContext.instances).toHaveLength(1);
+    expect(playback.context).toBe(ctx);
+    setHidden(true);
+    await flush();
+    expect(engine.getState()).toBe('paused');
+    expect(ctx.suspendCalls).toBe(0);
+    playback.release();
+    await flush();
+    expect(ctx.state).toBe('suspended');
+    setHidden(false);
+    await flush();
+    expect(engine.isRunning()).toBe(true);
+    engine.stop();
+    expect(ctx.state).toBe('closed');
+  });
+
+  it('поздний отказ старого запроса не останавливает новый захват в том же контексте', async () => {
+    const playback = acquireAudioContext();
+    const engine = new AudioEngine();
+    const pending = deferred<FakeStream>();
+    getUserMedia.mockImplementationOnce(() => pending.promise);
+    const stale = engine.start();
+    engine.stop();
+    await engine.start();
+    pending.reject(domError('NotAllowedError'));
+    await stale;
+    expect(engine.isRunning()).toBe(true);
+    expect(FakeAudioContext.instances).toHaveLength(1);
+    engine.stop();
+    expect(playback.context.state).toBe('running');
+    playback.release();
+    expect(playback.context.state).toBe('closed');
+  });
+
+  it('заменяет закрытый контекст, старый владелец не закрывает новый', () => {
+    vi.stubGlobal('window', { webkitAudioContext: FakeAudioContext });
+    const previous = acquireAudioContext();
+    lastContext().externalState('closed');
+    const first = acquireAudioContext();
+    const second = acquireAudioContext();
+    expect(first.context).not.toBe(previous.context);
+    expect(first.context).toBe(second.context);
+    previous.release();
+    first.release();
+    first.release();
+    expect(second.context.state).toBe('running');
+    second.release();
+    expect(second.context.state).toBe('closed');
+  });
+});
 
 describe('AudioEngine: запуск', () => {
   it('повторный start() во время запроса не открывает второй поток', async () => {
