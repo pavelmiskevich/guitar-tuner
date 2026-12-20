@@ -1,4 +1,5 @@
 import type { DetectPitchOptions, PitchEstimate } from './dsp';
+import { acquireAudioContext, type AudioContextLease } from './context';
 import { ANALYSIS_LENGTH, PitchDetector, decimate, decimationFactor } from './dsp';
 
 /**
@@ -116,12 +117,11 @@ function releaseStream(stream: MediaStream | null): void {
   stream?.getTracks().forEach(track => track.stop());
 }
 
-function closeContext(ctx: AudioContext | null): void {
-  if (ctx && ctx.state !== 'closed') ctx.close().catch(() => {});
-}
-
 export class AudioEngine {
-  private audioContext: AudioContext | null = null;
+  private contextLease: AudioContextLease | null = null;
+  private get audioContext(): AudioContext | null {
+    return this.contextLease?.context ?? null;
+  }
   private mediaStream: MediaStream | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private analyserNode: AnalyserNode | null = null;
@@ -299,9 +299,7 @@ export class AudioEngine {
     const session = ++this.session;
     this.setStatus('requesting');
 
-    // До присвоения полям ресурсы живут в локальных переменных: при ошибке или
-    // устаревшем запуске их освобождает сама попытка, а не stop().
-    let ctx: AudioContext | null = null;
+    let lease: AudioContextLease | null = null;
     let stream: MediaStream | null = null;
 
     try {
@@ -313,11 +311,12 @@ export class AudioEngine {
         throw unsupported;
       }
 
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      ctx = new AudioCtx({ latencyHint: 'interactive' });
+      lease = acquireAudioContext();
+      this.contextLease = lease;
+      const { context: ctx } = lease;
       // Возобновляем до запроса разрешения: пока висит диалог, жест
       // пользователя «остывает», и Safari потом не даёт запустить звук.
-      if (ctx.state === 'suspended') {
+      if (ctx.state !== 'running') {
         await ctx.resume();
       }
 
@@ -328,7 +327,7 @@ export class AudioEngine {
       if (session !== this.session) {
         // Пока ждали разрешения, микрофон выключили — поток уже не нужен.
         releaseStream(stream);
-        closeContext(ctx);
+        lease.release();
         return;
       }
       if (!stream) return;
@@ -350,7 +349,6 @@ export class AudioEngine {
       captureAnalyser.fftSize = CAPTURE_LENGTH;
       sourceNode.connect(captureAnalyser);
 
-      this.audioContext = ctx;
       this.mediaStream = stream;
       this.sourceNode = sourceNode;
       this.analyserNode = analyserNode;
@@ -366,9 +364,10 @@ export class AudioEngine {
     } catch (err) {
       // Раньше уже созданный контекст и полученный поток при ошибке не
       // освобождались: контекст висел до закрытия вкладки, микрофон оставался занят.
-      if (this.audioContext === ctx) this.releaseCapture();
+      // Две попытки могут получить один контекст. Только текущая владеет графом.
+      if (lease && this.contextLease === lease) this.releaseCapture();
+      else lease?.release();
       releaseStream(stream);
-      closeContext(ctx);
 
       if (session !== this.session) return;
       const error = err instanceof Error ? err : new Error(String(err));
@@ -425,8 +424,8 @@ export class AudioEngine {
    * Сводит состояние захвата с обстановкой: видимость страницы, состояние
    * контекста, заглушённость дорожки.
    *
-   * На скрытой странице анализ не нужен: цикл останавливается, контекст
-   * приостанавливается (меньше работы для батареи), а через
+   * На скрытой странице анализ не нужен: цикл останавливается, свободный
+   * от воспроизведения контекст приостанавливается, а через
    * BACKGROUND_RELEASE_MS микрофон отпускается совсем. Вернулись раньше —
    * всё продолжается без повторного нажатия.
    */
@@ -436,9 +435,9 @@ export class AudioEngine {
     if (!ctx || !stream || !this.isCapturing()) return;
 
     const hidden = isPageHidden();
+    this.contextLease?.setPaused(hidden);
     if (hidden) {
       this.scheduleBackgroundRelease();
-      if (ctx.state === 'running') ctx.suspend().catch(() => {});
     } else {
       this.cancelBackgroundRelease();
       // Кроме 'suspended' Safari знает 'interrupted' — его тоже пробуем снять.
@@ -592,8 +591,8 @@ export class AudioEngine {
     releaseStream(this.mediaStream);
     this.mediaStream = null;
 
-    closeContext(this.audioContext);
-    this.audioContext = null;
+    this.contextLease?.release();
+    this.contextLease = null;
   }
 
   public destroy(): void {

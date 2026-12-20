@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Play, Square, Plus, Minus, HeartHandshake, Disc3 } from 'lucide-react';
 import { DRUM_PATTERNS, playPatternStep } from '../../audio/drumSynth';
+import { acquireAudioContext, type AudioContextLease } from '../../audio/context';
 import type { DrumPattern } from '../../audio/drumSynth';
 import {
   DEFAULT_BPM,
@@ -111,7 +112,7 @@ export const MetronomeScreen: React.FC = () => {
 
   const meter = findMeter(meterId);
 
-  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioLease = useRef<AudioContextLease | null>(null);
   /** Общий узел громкости текущего запуска: всё, что играет экран, идёт через него. */
   const outputRef = useRef<GainNode | null>(null);
   const clockRef = useRef<BeatClock>(createBeatClock(0));
@@ -136,7 +137,7 @@ export const MetronomeScreen: React.FC = () => {
   // берёт из последнего рендера (через schedulerRef), поэтому их смена на ходу
   // действует со следующей доли и не перезапускает такт.
   const scheduler = () => {
-    const ctx = audioCtxRef.current;
+    const ctx = audioLease.current?.context;
     const output = outputRef.current;
     if (!ctx || !output || ctx.state === 'closed') return;
 
@@ -170,7 +171,7 @@ export const MetronomeScreen: React.FC = () => {
   // а уже запланированные доли звучали поверх новых — сдвоенными ударами.
   useEffect(() => {
     if (!isPlaying) return;
-    const ctx = audioCtxRef.current;
+    const ctx = audioLease.current?.context;
     if (!ctx) return;
 
     const output = ctx.createGain();
@@ -192,30 +193,22 @@ export const MetronomeScreen: React.FC = () => {
     };
   }, [isPlaying, schedulerRef, uiTimeouts]);
 
-  // Контекст живёт, пока открыт экран. Экран размонтируется при уходе с вкладки
-  // «Ритм», и незакрытые контексты копились: браузеры ограничивают их число
-  // (Safari — единицами), и после лимита метроном переставал запускаться.
-  // Эффект объявлен после эффекта запуска: при размонтировании сначала гасится
-  // звук, потом закрывается контекст.
+  // Сначала гасим свой выход, затем освобождаем контекст для других экранов.
   useEffect(() => {
     return () => {
-      const ctx = audioCtxRef.current;
-      audioCtxRef.current = null;
-      if (ctx && ctx.state !== 'closed') ctx.close().catch(() => {});
+      audioLease.current?.release();
+      audioLease.current = null;
     };
   }, []);
 
   /** Контекст создаётся по нажатию «Старт»: вне жеста пользователя браузер звук не даст. */
   const ensureAudioContext = (): AudioContext | null => {
-    const existing = audioCtxRef.current;
+    const existing = audioLease.current?.context;
     if (existing && existing.state !== 'closed') return existing;
     try {
-      const AudioCtx = window.AudioContext
-        ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) throw new Error('Web Audio API недоступен');
-      const ctx = new AudioCtx();
-      audioCtxRef.current = ctx;
-      return ctx;
+      audioLease.current?.release();
+      audioLease.current = acquireAudioContext();
+      return audioLease.current.context;
     } catch {
       // Молча падать нельзя: кнопка просто не реагировала бы, и было бы
       // непонятно, что делать. Говорим, что случилось и как это обойти.

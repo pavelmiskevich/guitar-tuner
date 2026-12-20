@@ -188,6 +188,33 @@ const readContextStats = (page: Page) =>
   page.evaluate(() => ({ ...(window as unknown as { __mtCtx: ContextStats }).__mtCtx }));
 
 test.describe('метроном: тайминг и жизненный цикл звука', () => {
+  test('микрофон, щипок и метроном используют один контекст (#16)', { tag: '@mic' }, async ({ page }, testInfo) => {
+    await page.goto('/');
+    await page.getByTestId('mic-toggle').click();
+    await expect(page.getByTestId('mic-status')).toBeVisible();
+    // Микрофон уже получил контекст. Устройство не даёт создать ещё один.
+    await page.evaluate(() => {
+      window.AudioContext = new Proxy(window.AudioContext, {
+        construct() { throw new Error('Лимит контекстов'); }
+      });
+      const start = AudioBufferSourceNode.prototype.start;
+      AudioBufferSourceNode.prototype.start = function (...args) {
+        document.documentElement.dataset.plucked = 'true';
+        return start.apply(this, args);
+      };
+    });
+    const prefix = navPrefix(testInfo);
+    await page.getByTestId(`${prefix}-fretboard`).click();
+    await page.getByTestId('fb-cell-0-3').press('Enter');
+    await expect(page.locator('html')).toHaveAttribute('data-plucked', 'true');
+    await openRhythmTab(page, testInfo);
+    await page.getByTestId('mt-toggle').click();
+    await waitForBeatActive(page, 1);
+    await page.getByTestId(`${prefix}-tuner`).click();
+    await expect(page.getByTestId('mic-status')).toBeVisible();
+    await expect(page.getByTestId('tuner-measured')).toContainText('82.');
+  });
+
   test('смена темпа во время игры не сбрасывает такт на первую долю', { tag: '@audio-clock' }, async ({ page }, testInfo) => {
     await page.goto('/');
     await openRhythmTab(page, testInfo);
