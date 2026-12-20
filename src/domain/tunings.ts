@@ -22,7 +22,7 @@ export interface Tuning {
   isEphemeral?: boolean;
 }
 
-export const DEFAULT_STRING_GAUGES_6 = [0.046, 0.036, 0.026, 0.017, 0.013, 0.010];
+const DEFAULT_STRING_GAUGES_6 = [0.046, 0.036, 0.026, 0.017, 0.013, 0.010];
 
 export function createStringsFromMidi(midiNotes: number[], gauges?: number[]): StringSpec[] {
   const total = midiNotes.length;

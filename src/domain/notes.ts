@@ -10,12 +10,12 @@ export interface Pitch {
 
 export const NOTE_NAMES: NoteName[] = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
-export const GERMAN_NOTE_NAMES: Record<NoteName, string> = {
+const GERMAN_NOTE_NAMES: Record<NoteName, string> = {
   'C': 'C', 'C#': 'Cis', 'D': 'D', 'D#': 'Dis', 'E': 'E', 'F': 'F',
   'F#': 'Fis', 'G': 'G', 'G#': 'Gis', 'A': 'A', 'A#': 'B', 'B': 'H'
 };
 
-export const SOLFEGE_NOTE_NAMES: Record<NoteName, string> = {
+const SOLFEGE_NOTE_NAMES: Record<NoteName, string> = {
   'C': 'До', 'C#': 'До♯', 'D': 'Ре', 'D#': 'Ре♯', 'E': 'Ми', 'F': 'Фа',
   'F#': 'Фа♯', 'G': 'Соль', 'G#': 'Соль♯', 'A': 'Ля', 'A#': 'Ля♯', 'B': 'Си'
 };

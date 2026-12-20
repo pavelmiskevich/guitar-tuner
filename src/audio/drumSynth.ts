@@ -92,7 +92,7 @@ export function playPatternStep(ctx: AudioContext, pattern: DrumPattern, step: n
 /**
  * Синтез бочки (Kick). `output` — куда подключать звук (по умолчанию — прямо в выход).
  */
-export function playSynthesizedKick(ctx: AudioContext, time: number, gainValue = 1.0, output: AudioNode = ctx.destination) {
+function playSynthesizedKick(ctx: AudioContext, time: number, gainValue = 1.0, output: AudioNode = ctx.destination) {
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
 

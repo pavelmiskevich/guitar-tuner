@@ -21,7 +21,7 @@ export function centsWord(n: number): string {
 }
 
 /** Шаг округления отклонения в озвучке: точнее на слух не нужно, а реже — меньше болтовни. */
-export const SPOKEN_CENTS_STEP = 5;
+const SPOKEN_CENTS_STEP = 5;
 
 export interface TunerAnnouncementInput {
   /** Есть ли сейчас распознанный тон (микрофон включён, звук не затих). */

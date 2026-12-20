@@ -21,14 +21,6 @@ export interface StringTuningStatus {
   usedPartials?: number;
 }
 
-export interface ChordAnalysisResult {
-  voicingId: string;
-  strings: StringTuningStatus[];
-  allInTune: boolean;
-  activeStringIndex: number | null;
-  mode: 'arpeggio' | 'strum';
-}
-
 /**
  * Октавные пары хоров 12-струнной (E2/E3, A2/A3, D3/D4, G3/G4) в аккорде:
  * индекс струны → индекс её пары. Обе струны хора дёргаются одним движением,
@@ -161,7 +153,7 @@ export function calculatePartials(f0: number, inharmonicityB = 5e-5, maxHarmonic
  * значение. Раньше пик искался в ±70¢, а коллизией считалось ближе 30¢: партиал
  * соседней струны в 30–70¢ не исключался и мог быть засчитан как свой (#4).
  */
-export const PARTIAL_WINDOW_CENTS = 50;
+const PARTIAL_WINDOW_CENTS = 50;
 
 /** По скольким партиалам струны меряем: выше растёт ошибка модели негармоничности. */
 const MEASURED_HARMONICS = 6;
@@ -208,7 +200,7 @@ function weightedMedian(items: { value: number; weight: number }[]): number {
  * - струна без единого чистого партиала (дублирует другую через октаву)
  *   получает «отдельно не измеряется», а не выдуманный замер.
  */
-export function analyzeChordSpectrum(
+function analyzeChordSpectrum(
   spectrum: Spectrum,
   voicing: Voicing,
   tuning: Tuning,

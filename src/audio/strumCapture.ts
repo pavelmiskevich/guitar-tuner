@@ -18,12 +18,12 @@ export const STRUM_WAIT_MS = 5000;
  * Уровень, с которого звук считается ударом, dBFS. Гитара через микрофон
  * телефона даёт около −60, тишина в комнате — заметно ниже.
  */
-export const STRUM_ONSET_DB = -62;
+const STRUM_ONSET_DB = -62;
 
 /** На сколько уровень должен подскочить над самым тихим кадром, чтобы это был удар, дБ. */
-export const STRUM_RISE_DB = 8;
+const STRUM_RISE_DB = 8;
 
-export type StrumCapturePhase = 'waiting' | 'recording' | 'ready' | 'timeout';
+type StrumCapturePhase = 'waiting' | 'recording' | 'ready' | 'timeout';
 
 export interface StrumCaptureState {
   phase: StrumCapturePhase;
