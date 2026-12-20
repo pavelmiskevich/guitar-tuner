@@ -3,7 +3,7 @@ const NOTE_INDEX: Record<string, number> = {
   'F#': 6, G: 7, 'G#': 8, A: 9, 'A#': 10, B: 11,
 };
 
-export function noteToMidi(note: string): number {
+function noteToMidi(note: string): number {
   const match = /^([A-G]#?)(-?\d+)$/.exec(note);
   if (!match) throw new Error(`Некорректное имя ноты: ${note}`);
   const [, name, octave] = match;

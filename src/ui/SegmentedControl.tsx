@@ -1,6 +1,6 @@
 import React from 'react';
 
-export interface SegmentedOption<T extends string> {
+interface SegmentedOption<T extends string> {
   value: T;
   label: React.ReactNode;
   testId?: string;

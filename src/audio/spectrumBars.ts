@@ -5,12 +5,12 @@
 
 /** Число полос: от ниже самой низкой басовой струны до верхних гармоник. */
 export const SPECTRUM_BARS = 32;
-export const SPECTRUM_MIN_HZ = 40;
-export const SPECTRUM_MAX_HZ = 4000;
+const SPECTRUM_MIN_HZ = 40;
+const SPECTRUM_MAX_HZ = 4000;
 /** Ниже этого пика считаем, что сигнала нет, и не растягиваем шум на всю шкалу. */
-export const SPECTRUM_SILENCE_DB = -75;
+const SPECTRUM_SILENCE_DB = -75;
 /** Показываемый динамический диапазон под пиком. */
-export const SPECTRUM_RANGE_DB = 40;
+const SPECTRUM_RANGE_DB = 40;
 
 /**
  * Уровни полос 0..100 по спектру AnalyserNode (дБ на бин).
