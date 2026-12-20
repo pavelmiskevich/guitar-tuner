@@ -237,6 +237,27 @@ describe('PitchDetector (McLeod NSDF Algorithm)', () => {
     }
   });
 
+  it('не берёт ложный пик на подъёме основной области NSDF при сильной верхней гармонике (#121)', () => {
+    // Воспроизведение из issue: E2 82.407 Гц + 12-я гармоника 989 Гц (−14 дБ).
+    // Рябь на подъёме основной положительной области NSDF давала локальный
+    // максимум tau=542 (0.891 ≥ 0.85), и выбор первого пика выше порога
+    // возвращал 88.56 Гц (+124¢ / F2) вместо tau=582 и точной E2.
+    const cases: { label: string; f0: number; harmonics: number[] }[] = [
+      { label: 'E2 + 12-я', f0: 82.407, harmonics: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.2] },
+      { label: 'E2 + 12-я (сильнее)', f0: 82.407, harmonics: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.3] },
+      { label: 'E1 + 12-я', f0: 41.203, harmonics: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.2] },
+      { label: 'A2 + 12-я', f0: 110.0, harmonics: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.2] },
+      { label: 'D3 + 11-я', f0: 146.832, harmonics: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.25] }
+    ];
+
+    for (const { label, f0, harmonics } of cases) {
+      const buf = generateHarmonicBuffer(f0, harmonics, sampleRate, bufferSize);
+      const est = detector.detectPitch(buf);
+      expect(est.isSilent, label).toBe(false);
+      expect(Math.abs(calculateCents(est.frequency, f0)), `${label}: получено ${est.frequency.toFixed(2)} Гц`).toBeLessThanOrEqual(1.0);
+    }
+  });
+
   it('не сваливает 1-ю струну E4 на G3/D3/A2 при слабом резонансе деки или фоне (#116)', () => {
     const e4Freq = 329.628;
     const cases: { label: string; harmonics: number[]; interfereHz: number; ratio: number }[] = [

@@ -281,24 +281,38 @@ export class PitchDetector {
     }
     this.computeNSDF(this.preprocessed, len, maxTau);
 
+    // Правило MPM: на каждую положительную область — один ключевой максимум
+    // (наивысшая точка), а не все локальные максимумы. Рябь на подъёме основной
+    // области иначе попадала в список первым пиком и выбор «первый выше порога»
+    // давал частоту вне полутона (#121).
     const peaks = this.peakTaus;
     this.peakCount = 0;
     let isPositive = false;
+    let regionMaxTau = -1;
+    let regionMaxVal = 0;
 
     for (let tau = minTau; tau < maxTau; tau++) {
       const val = this.nsdfBuffer[tau];
       const prev = this.nsdfBuffer[tau - 1];
-      const next = this.nsdfBuffer[tau + 1];
 
-      if (!isPositive && val > 0 && prev <= 0) {
-        isPositive = true;
-      } else if (isPositive && val < 0 && prev >= 0) {
+      if (!isPositive) {
+        if (val > 0 && prev <= 0) {
+          isPositive = true;
+          regionMaxTau = tau;
+          regionMaxVal = val;
+        }
+      } else if (val <= 0) {
         isPositive = false;
+        peaks[this.peakCount++] = regionMaxTau;
+      } else if (val > regionMaxVal) {
+        regionMaxTau = tau;
+        regionMaxVal = val;
       }
+    }
 
-      if (isPositive && val > prev && val >= next && val > 0) {
-        peaks[this.peakCount++] = tau;
-      }
+    if (isPositive) {
+      // Область, не завершившаяся до maxTau (низкая частота у границы кадра).
+      peaks[this.peakCount++] = regionMaxTau;
     }
 
     if (this.peakCount === 0) {
