@@ -13,7 +13,9 @@ describe('Список файлов для кэша service worker', () => {
       'assets/index-abc.js.map',
       '.vite/manifest.json',
       'fonts/manrope-latin.woff2',
-      'manifest.json'
+      'manifest.json',
+      'robots.txt',
+      'sitemap.xml'
     ];
     expect(selectPrecache(files)).toEqual([
       'assets/index-abc.js',
@@ -52,9 +54,22 @@ describe('Шаблон service worker', () => {
   it('получает список файлов и хэш в имени кэша', () => {
     const sw = renderServiceWorker(template, ['index.html', 'assets/a.js'], 'abc123def456');
     expect(sw).toContain("const BUILD_HASH = 'abc123def456';");
+    expect(sw).toMatch(/const TEMPLATE_HASH = '[0-9a-f]{12}';/);
     expect(sw).toContain('"assets/a.js"');
     expect(sw).not.toContain('__PRECACHE__');
     expect(sw).not.toContain('__BUILD_HASH__');
+    expect(sw).not.toContain('__TEMPLATE_HASH__');
+  });
+
+  it('правка шаблона без смены сборки даёт другое имя кэша — установка не трогает чужой', () => {
+    const base = renderServiceWorker(template, ['index.html'], 'abc123def456');
+    const edited = renderServiceWorker(`${template}\n// правка воркера\n`, ['index.html'], 'abc123def456');
+    expect(edited).not.toBe(base);
+    const nameOf = (sw: string) => sw.match(/const CACHE_NAME = ([^;]+);/)![1];
+    // Имя строится из обеих версий, поэтому новый воркер всегда в своём кэше.
+    expect(nameOf(base)).toContain('TEMPLATE_HASH');
+    const hashOf = (sw: string) => sw.match(/const TEMPLATE_HASH = '([0-9a-f]{12})';/)![1];
+    expect(hashOf(edited)).not.toBe(hashOf(base));
   });
 
   it('падает на шаблоне без меток, а не собирает пустой воркер', () => {

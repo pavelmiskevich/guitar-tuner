@@ -19,16 +19,22 @@ import type { Plugin, ResolvedConfig } from 'vite';
 const TEMPLATE_PATH = fileURLToPath(new URL('./sw.js', import.meta.url));
 const SW_FILE = 'sw.js';
 const HASH_PLACEHOLDER = '__BUILD_HASH__';
+const TEMPLATE_HASH_PLACEHOLDER = '__TEMPLATE_HASH__';
 const PRECACHE_PLACEHOLDER = '/* __PRECACHE__ */ []';
+
+/** Файлы поисковиков: приложение их не читает, а сбой на них сорвал бы установку кэша. */
+const SEARCH_ENGINE_FILES = new Set(['robots.txt', 'sitemap.xml']);
 
 /**
  * Какие файлы сборки кэшировать заранее: всё, кроме самого воркера,
- * карт исходников и служебных файлов. Порядок стабильный — от него зависит хэш.
+ * карт исходников, служебных файлов поисковиков и скрытых каталогов.
+ * Порядок стабильный — от него зависит хэш.
  */
 export function selectPrecache(files: readonly string[]): string[] {
   return files
     .filter((file) => file !== SW_FILE)
     .filter((file) => !file.endsWith('.map'))
+    .filter((file) => !SEARCH_ENGINE_FILES.has(file))
     .filter((file) => !file.split('/').some((part) => part.startsWith('.')))
     .sort();
 }
@@ -45,13 +51,21 @@ export function hashBuild(entries: readonly { path: string; content: Uint8Array 
   return hash.digest('hex').slice(0, 12);
 }
 
-/** Подставляет список файлов и хэш в шаблон воркера. */
+/** Подставляет список файлов и хэши в шаблон воркера. */
 export function renderServiceWorker(template: string, precache: readonly string[], buildHash: string): string {
-  if (!template.includes(HASH_PLACEHOLDER) || !template.includes(PRECACHE_PLACEHOLDER)) {
-    throw new Error('pwa/sw.js: в шаблоне нет меток __BUILD_HASH__ или /* __PRECACHE__ */ []');
+  if (
+    !template.includes(HASH_PLACEHOLDER) ||
+    !template.includes(TEMPLATE_HASH_PLACEHOLDER) ||
+    !template.includes(PRECACHE_PLACEHOLDER)
+  ) {
+    throw new Error('pwa/sw.js: в шаблоне нет меток __BUILD_HASH__, __TEMPLATE_HASH__ или /* __PRECACHE__ */ []');
   }
+  // Хэш берётся от шаблона как есть: любое изменение кода воркера меняет имя
+  // кэша, и новый воркер не пишет (и не удаляет при сбое) в кэш действующего.
+  const templateHash = createHash('sha256').update(template).digest('hex').slice(0, 12);
   return template
     .replace(HASH_PLACEHOLDER, buildHash)
+    .replace(TEMPLATE_HASH_PLACEHOLDER, templateHash)
     .replace(PRECACHE_PLACEHOLDER, JSON.stringify(precache, null, 2));
 }
 

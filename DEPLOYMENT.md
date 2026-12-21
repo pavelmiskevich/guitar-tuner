@@ -298,17 +298,40 @@ your-domain.com {
     # Корень — симлинк на текущий выпуск, а не сам каталог выпуска:
     # его перестановка атомарна (см. Шаг 2).
     root * <WEBROOT>/current
-    file_server
-    try_files {path} /index.html
+
+    # Два handle-блока вместо одного file_server с try_files. Caddy применяет
+    # try_files раньше любого «respond» и любой проверки «не файла»: к моменту
+    # respond матчер уже видит переписанный путь /index.html, и отсутствующий
+    # /assets/* получал index.html со статусом 200 — страница попадала в
+    # прекэш service worker вместо скриптов: белый экран и потерянный офлайн
+    # (#119). Поэтому пути сборки идут прямо в file_server (несуществующий
+    # файл — честный 404), а fallback на index.html получает только остальной
+    # трафик. try_files матчеры не принимает, поэтому разделение — handle'ами.
+    @build path /assets/* /fonts/*
+    handle @build {
+        file_server
+    }
+
+    handle {
+        try_files {path} /index.html
+        file_server
+    }
 
     # Бандлы содержат хэш содержимого в имени: другое содержимое — другое имя,
-    # поэтому их можно кэшировать навсегда.
-    @assets path /assets/*
+    # поэтому их можно кэшировать навсегда. Условие `file` нужно, чтобы длинный
+    # Cache-Control не получали 404-ответы.
+    @assets {
+        path /assets/*
+        file
+    }
     header @assets Cache-Control "public, max-age=31536000, immutable"
 
     # Шрифты лежат под постоянными именами, поэтому без immutable: месяц кэша
     # даёт весь выигрыш, но позволяет заменить файл, не меняя ссылку.
-    @fonts path /fonts/*
+    @fonts {
+        path /fonts/*
+        file
+    }
     header @fonts Cache-Control "public, max-age=2592000"
 
     # Страница, service worker и манифест обязаны проверяться при каждом заходе:
@@ -376,6 +399,20 @@ server {
     # Поддержка SPA-роутинга
     location / {
         try_files $uri $uri/ /index.html;
+    }
+
+    # Отсутствующие ассеты и шрифты — 404, а не index.html из SPA-заглушки:
+    # страница со статусом 200 вместо скрипта отравляет прекэш service worker
+    # в окне выкладки (#119). try_files =404 не даёт fallback'у сработать здесь.
+    location ^~ /assets/ {
+        try_files $uri =404;
+        expires 1y;
+        add_header Cache-Control "public, no-transform";
+    }
+
+    location ^~ /fonts/ {
+        try_files $uri =404;
+        expires 30d;
     }
 
     # Кэширование статических ассетов
