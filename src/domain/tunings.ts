@@ -22,7 +22,7 @@ export interface Tuning {
   isEphemeral?: boolean;
 }
 
-export const DEFAULT_STRING_GAUGES_6 = [0.046, 0.036, 0.026, 0.017, 0.013, 0.010];
+const DEFAULT_STRING_GAUGES_6 = [0.046, 0.036, 0.026, 0.017, 0.013, 0.010];
 
 export function createStringsFromMidi(midiNotes: number[], gauges?: number[]): StringSpec[] {
   const total = midiNotes.length;
@@ -192,11 +192,20 @@ export function findClosestString(freq: number, strings: StringSpec[], a4 = 440)
   return closest;
 }
 
-/** Запас ниже самой низкой струны: её спускают и подтягивают снизу. */
+/** Запас на расстройку в обе стороны от крайних по высоте струн. */
 const SEARCH_MARGIN_SEMITONES = 3;
 /** Прежняя нижняя граница детектора — гитара ниже неё не опускается. */
 const DEFAULT_MIN_SEARCH_HZ = 40;
 const DEFAULT_MAX_SEARCH_HZ = 1400;
+
+/** Открытые струны с запасом на расстройку. Порядок струн не всегда восходящий. */
+export function openStringRange(tuning: Tuning, a4: number): { minFreq: number; maxFreq: number } {
+  const notes = tuning.strings.map(s => s.open.midi);
+  return {
+    minFreq: midiToFrequency(Math.min(...notes) - SEARCH_MARGIN_SEMITONES, a4),
+    maxFreq: midiToFrequency(Math.max(...notes) + SEARCH_MARGIN_SEMITONES, a4)
+  };
+}
 
 /**
  * Диапазон частот, в котором детектор ищет основной тон для данного строя.
@@ -207,10 +216,9 @@ const DEFAULT_MAX_SEARCH_HZ = 1400;
  * отрезали B0 целиком и спущенную E1.
  */
 export function pitchSearchRange(tuning: Tuning, a4: number): { minFreq: number; maxFreq: number } {
-  const lowestMidi = Math.min(...tuning.strings.map(s => s.open.midi));
-  const lowest = midiToFrequency(lowestMidi - SEARCH_MARGIN_SEMITONES, a4);
+  const { minFreq } = openStringRange(tuning, a4);
   return {
-    minFreq: Math.min(DEFAULT_MIN_SEARCH_HZ, lowest),
+    minFreq: Math.min(DEFAULT_MIN_SEARCH_HZ, minFreq),
     maxFreq: DEFAULT_MAX_SEARCH_HZ
   };
 }

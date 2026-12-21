@@ -1,7 +1,7 @@
 import type { TickerCommand } from './schedulerTicker.worker';
 
 /** Период тиков планировщика. Окно упреждения должно быть заметно больше. */
-export const TICK_INTERVAL_MS = 25;
+const TICK_INTERVAL_MS = 25;
 
 /**
  * Запускает периодические тики планировщика и возвращает функцию остановки.

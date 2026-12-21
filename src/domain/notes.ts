@@ -10,14 +10,12 @@ export interface Pitch {
 
 export const NOTE_NAMES: NoteName[] = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
-export const FLAT_NOTE_NAMES: string[] = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
-
-export const GERMAN_NOTE_NAMES: Record<NoteName, string> = {
+const GERMAN_NOTE_NAMES: Record<NoteName, string> = {
   'C': 'C', 'C#': 'Cis', 'D': 'D', 'D#': 'Dis', 'E': 'E', 'F': 'F',
   'F#': 'Fis', 'G': 'G', 'G#': 'Gis', 'A': 'A', 'A#': 'B', 'B': 'H'
 };
 
-export const SOLFEGE_NOTE_NAMES: Record<NoteName, string> = {
+const SOLFEGE_NOTE_NAMES: Record<NoteName, string> = {
   'C': 'До', 'C#': 'До♯', 'D': 'Ре', 'D#': 'Ре♯', 'E': 'Ми', 'F': 'Фа',
   'F#': 'Фа♯', 'G': 'Соль', 'G#': 'Соль♯', 'A': 'Ля', 'A#': 'Ля♯', 'B': 'Си'
 };
@@ -66,16 +64,12 @@ export function pitchFromName(name: NoteName, octave: number): Pitch {
 /**
  * Форматирование имени ноты в соответствии с выбранной системой нотации
  */
-export function formatNoteName(name: NoteName, system: NotationSystem = 'english', useFlats = false): string {
+export function formatNoteName(name: NoteName, system: NotationSystem = 'english'): string {
   if (system === 'german') {
     return GERMAN_NOTE_NAMES[name] || name;
   }
   if (system === 'solfege') {
     return SOLFEGE_NOTE_NAMES[name] || name;
-  }
-  if (useFlats) {
-    const idx = NOTE_NAMES.indexOf(name);
-    return FLAT_NOTE_NAMES[idx] || name;
   }
   return name;
 }

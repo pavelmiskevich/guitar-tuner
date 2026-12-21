@@ -27,7 +27,7 @@ export type Random = () => number;
 /** Ноты вопроса «какая нота» берутся с ладов 0..NOTE_MAX_FRET−1. */
 export const NOTE_MAX_FRET = 8;
 /** Пауза между нотами аккорда, мс: перебор, а не удар — характер аккорда слышнее. */
-export const CHORD_ARPEGGIO_MS = 100;
+const CHORD_ARPEGGIO_MS = 100;
 
 export const QUALITY_OPTIONS = ['Мажор (Светлый / Радостный)', 'Минор (Грустный / Драматичный)'];
 

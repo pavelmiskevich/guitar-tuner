@@ -3,22 +3,10 @@
  */
 
 import { sharedAudioEngine } from './audioEngine';
-
-let sharedAudioCtx: AudioContext | null = null;
+import { acquireAudioContext, type AudioContextLease } from './context';
 
 /** Запас после затухания: динамик и комната отзвучивают не мгновенно. */
 const SELF_PLAY_TAIL_MS = 400;
-
-function getAudioContext(): AudioContext {
-  if (!sharedAudioCtx) {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    sharedAudioCtx = new AudioCtx();
-  }
-  if (sharedAudioCtx.state === 'suspended') {
-    sharedAudioCtx.resume();
-  }
-  return sharedAudioCtx;
-}
 
 /**
  * Рендер щипка струны алгоритмом Karplus-Strong с дробной задержкой.
@@ -75,11 +63,19 @@ export function renderPluckedString(
 }
 
 /**
- * Синтез щипка струны алгоритмом Karplus-Strong
+ * Синтез щипка струны алгоритмом Karplus-Strong.
+ * Возвращает длительность подавления микрофона в мс (0 при ошибке воспроизведения).
  */
-export function playGuitarString(freq: number, durationSec = 2.5, gainLevel = 0.6): void {
+export function playGuitarString(
+  freq: number,
+  durationSec = 2.5,
+  gainLevel = 0.6,
+  tailMs = SELF_PLAY_TAIL_MS
+): number {
+  let lease: AudioContextLease | undefined;
   try {
-    const ctx = getAudioContext();
+    lease = acquireAudioContext();
+    const { context: ctx, release } = lease;
     const rendered = renderPluckedString(freq, ctx.sampleRate, durationSec);
 
     const buffer = ctx.createBuffer(1, rendered.length, ctx.sampleRate);
@@ -95,10 +91,21 @@ export function playGuitarString(freq: number, durationSec = 2.5, gainLevel = 0.
     source.connect(gainNode);
     gainNode.connect(ctx.destination);
 
+    source.onended = release;
+    if (ctx.state !== 'running') {
+      ctx.resume().catch(() => {
+        source.disconnect();
+        release();
+      });
+    }
     source.start();
     // Микрофон услышит этот звук — на время воспроизведения анализ выключаем.
-    sharedAudioEngine.suppressFor(durationSec * 1000 + SELF_PLAY_TAIL_MS);
+    const suppressMs = Math.round(durationSec * 1000 + tailMs);
+    sharedAudioEngine.suppressFor(suppressMs);
+    return suppressMs;
   } catch (e) {
+    lease?.release();
     console.warn('Synth audio play error:', e);
+    return 0;
   }
 }

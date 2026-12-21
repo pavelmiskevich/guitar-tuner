@@ -84,6 +84,52 @@ test.describe('тюнер', () => {
     await expect(page.getByTestId('tuner-action')).toContainText('Сыграйте струну', { timeout: 5_000 });
   });
 
+  function inputLevel(page: import('@playwright/test').Page) {
+    const meter = page.getByTestId('tuner-vu-fill');
+    return meter.evaluate(el => parseFloat(getComputedStyle(el).getPropertyValue('--tun-vu-level')));
+  }
+
+  test('после двух щипков видит и показывает более тихую струну', async ({ page }) => {
+    await startMic(page);
+    for (const [note, db] of [['E2', -32], ['E2', -42], ['A2', -78], ['D3', -84]] as const) {
+      await page.evaluate(([name, gain]) => {
+        window.__fakeMic.setCents(name, 0);
+        window.__fakeMic.setLevel(gain);
+      }, [note, db] as const);
+      await expect(page.getByTestId('tuner-note')).toHaveText(note[0]);
+      await expect(page.getByTestId('tuner-action')).toContainText('В СТРОЕ');
+      await expect.poll(() => inputLevel(page)).toBeGreaterThan(0);
+      await page.evaluate(() => window.__fakeMic.silence());
+      await expect.poll(() => inputLevel(page)).toBe(0);
+      await expect(page.getByTestId('tuner-action')).toContainText('Сыграйте струну');
+    }
+  });
+
+  for (const hz of [50, 730]) {
+    test(`тихий сигнал ${hz} Гц виден на шкале, но не мешает настройке гитары`, async ({ page }) => {
+      const playQuiet = (freq: number) => page.evaluate(f => {
+        window.__fakeMic.setFrequency(f);
+        window.__fakeMic.setLevel(-78);
+      }, freq);
+      await startMic(page);
+      await playQuiet(noteFrequency('A2'));
+      const action = page.getByTestId('tuner-action');
+      await expect(page.getByTestId('tuner-note')).toHaveText('A');
+      await expect(action).toContainText('В СТРОЕ');
+
+      // Фон остаётся слышен и после затухания струны.
+      await playQuiet(hz);
+      await expect(action).toContainText('Сыграйте струну');
+      await expect.poll(() => inputLevel(page)).toBeGreaterThan(0);
+
+      // При смене строя нижняя граница должна сдвинуться вслед за басом.
+      await page.getByTestId('tuning-select').selectOption('bass-4');
+      await playQuiet(noteFrequency('E1'));
+      await expect(page.getByTestId('tuner-target')).toContainText('41.2 Гц');
+      await expect(action).toContainText('В СТРОЕ');
+    });
+  }
+
   test('сам определяет струну без ручного выбора', async ({ page }) => {
     await startMic(page);
     await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('G3'));
@@ -92,21 +138,115 @@ test.describe('тюнер', () => {
     await expect(page.getByTestId('tuner-target')).toContainText('196.0 Гц');
   });
 
-  test('удерживает выбранную струну при отклонении в пределах порога', async ({ page }) => {
+  test('в авторежиме октавный хвост A2 (220 Гц) не сбрасывает шкалу на G3/B3 (#116)', async ({ page }) => {
+    await startMic(page);
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('A2'));
+    await expect(page.getByTestId('tuner-target')).toContainText('110.0 Гц', { timeout: 8_000 });
+    await expect(page.getByTestId('tuner-action')).toContainText('В СТРОЕ');
+
+    // Подаём октавную гармонику 220 Гц — цель должна остаться на A2 (110.0 Гц).
+    await page.evaluate(() => window.__fakeMic.setFrequency(220));
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId('tuner-target')).toContainText('110.0 Гц');
+
+    // Реальная 2-я струна B3 (246.9 Гц) переключает тюнер сразу.
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('B3'));
+    await expect(page.getByTestId('tuner-target')).toContainText('246.9 Гц', { timeout: 8_000 });
+  });
+
+  test('выбор струны выключает автоопределение и не даёт 6-й перескочить на 1-ю (#116)', async ({ page }) => {
+    const autoDetect = page.getByTestId('auto-detect');
+    await expect(autoDetect).toBeChecked();
+
+    // Выбираем 6-ю струну E2 до включения микрофона: флаг автоопределения выключается,
+    // сразу видны цель 82.4 Гц и подсказка «Сыграйте 6-ю струну».
+    const sixth = page.getByTestId('string-chip-6');
+    await sixth.click();
+    await expect(autoDetect).not.toBeChecked();
+    await expect(sixth).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('tuner-target')).toContainText('82.4 Гц');
+    await expect(page.getByTestId('tuner-action')).toContainText('Сыграйте 6-ю струну');
+    await expect(page.getByTestId('tuner-mode-status')).toContainText('6-я струна');
+
+    // Повторное нажатие на уже выбранную струну не сбрасывает выбор обратно в авто.
+    await sixth.click();
+    await expect(autoDetect).not.toBeChecked();
+    await expect(sixth).toHaveAttribute('aria-pressed', 'true');
+
+    // Включаем микрофон и подаём частоту 1-й струны E4 (329.6 Гц — на две октавы выше):
+    // тюнер строго держит 6-ю струну E2 и не перескакивает на 1-ю.
+    await startMic(page);
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('E4'));
+    await expect(async () => {
+      await expect(page.getByTestId('tuner-note')).toHaveText('E');
+      await expect(page.getByTestId('tuner-target')).toContainText('82.4 Гц');
+      await expect(page.getByTestId('tuner-action')).toContainText('ОСЛАБИТЬ');
+    }).toPass({ timeout: 8_000 });
+    await expect(sixth).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('string-chip-1')).toHaveAttribute('aria-pressed', 'false');
+
+    // Когда 6-я струна попадает в строй, на выбранном чипе появляется отметка готовности.
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('E2'));
+    await expect(page.getByTestId('tuner-action')).toContainText('В СТРОЕ', { timeout: 8_000 });
+    await expect(sixth).toHaveAttribute('data-tuned', 'true');
+
+    // Возвращаем автоопределение флагом — теперь 1-я струна E4 определяется сама.
+    await autoDetect.check();
+    await expect(autoDetect).toBeChecked();
+    await expect(sixth).toHaveAttribute('aria-pressed', 'false');
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('E4'));
+    await expect(page.getByTestId('tuner-target')).toContainText('329.6 Гц', { timeout: 8_000 });
+  });
+
+  test('снятие флага «Автоопределение струны» фиксирует текущую струну (#116)', async ({ page }) => {
+    const autoDetect = page.getByTestId('auto-detect');
+    await startMic(page);
+
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('D3'));
+    await expect(page.getByTestId('tuner-target')).toContainText('146.8 Гц', { timeout: 8_000 });
+
+    // Выключаем автоопределение чекбоксом — фиксируется звучавшая 4-я струна D3.
+    await autoDetect.uncheck();
+    await expect(page.getByTestId('string-chip-4')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('tuner-target')).toContainText('146.8 Гц');
+
+    // Даже если сыграть 1-ю струну E4, цель остаётся на 4-й струне D3.
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('E4'));
+    await expect(page.getByTestId('tuner-action')).toContainText('ОСЛАБИТЬ', { timeout: 8_000 });
+    await expect(page.getByTestId('tuner-target')).toContainText('146.8 Гц');
+  });
+
+  test('после выбора струны при включённом микрофоне показывает «Звучит эталон…» и быстро возвращается к приёму (#116)', async ({ page }) => {
+    await startMic(page);
+    await page.evaluate(() => window.__fakeMic.silence());
+    await expect(page.getByTestId('tuner-action')).toContainText('Сыграйте струну', { timeout: 5_000 });
+
+    // Нажатие на чип играет короткий эталон (~0,85 с + хвост ~0,2 с) и честно сообщает об этом.
+    await page.getByTestId('string-chip-6').click();
+    await expect(page.getByTestId('tuner-action')).toContainText('Звучит эталон');
+
+    // Через ~1,1 с микрофон снова активен — намного быстрее прежних 3,2 с, и первый щипок сразу виден.
+    await expect(page.getByTestId('tuner-action')).toContainText('Сыграйте 6-ю струну', { timeout: 2_500 });
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('E2'));
+    await expect(page.getByTestId('tuner-action')).toContainText('В СТРОЕ', { timeout: 4_000 });
+    await expect(page.getByTestId('string-chip-6')).toHaveAttribute('data-tuned', 'true');
+  });
+
+  test('удерживает выбранную струну при сильном отклонении (#116)', async ({ page }) => {
     await startMic(page);
 
     // G3 (196.0 Гц) и B3 (246.9 Гц) разделены 400 центами; частота на +220¢ от G3 (≈222.6 Гц)
-    // лежит ближе по герцам к B3 (24.4 Гц разницы), чем к G3 (26.6 Гц разницы).
+    // лежит ближе по центам к B3.
     const freq = centsOff('G3', 220);
 
-    // Без ручного выбора струны автоопределение берёт ближайшую по герцам — B3.
+    // В авторежиме тюнер берёт ближайшую струну — B3.
     await page.evaluate((f) => window.__fakeMic.setFrequency(f), freq);
     await expect(page.getByTestId('tuner-note')).toHaveText('B', { timeout: 8_000 });
     await expect(page.getByTestId('tuner-target')).toContainText('246.9 Гц');
 
-    // После ручного выбора G3 то же самое отклонение (220¢) укладывается в порог удержания 250¢,
-    // поэтому тюнер остаётся на G3, а не переключается на более близкую по герцам B3.
+    // После ручного выбора G3 автоопределение выключается, и тюнер держит G3.
     await page.getByTestId('string-chip-3').click();
+    await expect(page.getByTestId('auto-detect')).not.toBeChecked();
     await page.evaluate((f) => window.__fakeMic.setFrequency(f), freq);
     await expect(page.getByTestId('tuner-note')).toHaveText('G', { timeout: 8_000 });
     await expect(page.getByTestId('tuner-target')).toContainText('196.0 Гц');

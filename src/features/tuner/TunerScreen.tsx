@@ -1,14 +1,21 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import type { Tuning, StringSpec } from '../../domain/tunings';
-import { findClosestString } from '../../domain/tunings';
+import { openStringRange } from '../../domain/tunings';
+import {
+  isOctaveGhostOfActive,
+  resolveDisplayedString,
+  resolveTuningTarget,
+  selectManualStringIndex
+} from '../../domain/tunerMode';
 import type { NotationSystem } from '../../domain/notes';
 import { midiToFrequency, calculateCents, formatNoteName } from '../../domain/notes';
 import { sharedAudioEngine } from '../../audio/audioEngine';
 import type { PitchEstimate } from '../../audio/dsp';
+import { DEFAULT_MIN_RMS_DB, TUNER_MIN_RMS_DB } from '../../audio/dsp';
 import { playGuitarString } from '../../audio/synth';
 import { useMicrophone } from '../../audio/useMicrophone';
 import { MicBar, MicErrorBanner } from '../../ui/MicBar';
-import { InTuneHold, MedianSmoother } from '../../domain/tuneStability';
+import { InTuneHold, IN_TUNE_HYSTERESIS_CENTS, TunerPitchFilter } from '../../domain/tuneStability';
 import { CentsScale } from './CentsScale';
 import { TunerAura } from './TunerAura';
 import { SpectrumCanvas } from './SpectrumCanvas';
@@ -29,6 +36,7 @@ import {
   Info,
   SlidersHorizontal,
   Compass,
+  Lock,
   Music
 } from 'lucide-react';
 
@@ -39,6 +47,8 @@ import {
 const AUTO_ADVANCE_AFTER_STABLE_MS = 800;
 /** Как часто скринридер может зачитывать показания тюнера. */
 const TUNER_ANNOUNCE_INTERVAL_MS = 1500;
+/** Верхняя граница шкалы VU-метра, dBFS (пол — порог тишины тюнера). */
+const VU_MAX_DB = -10;
 
 /** Округление до шага отображения: равные значения React не перерисовывает. */
 function roundTo(value: number, step: number): number {
@@ -75,6 +85,7 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
   const [activeString, setActiveString] = useState<StringSpec | null>(null);
   const [isSoundActive, setIsSoundActive] = useState(false);
   const [isStableTuned, setIsStableTuned] = useState(false);
+  const [holdProgress, setHoldProgress] = useState(0);
   const [inputLevelDb, setInputLevelDb] = useState(-100);
   const [isClipping, setIsClipping] = useState(false);
   const [autoAdvance, setAutoAdvance] = useState(false);
@@ -82,17 +93,22 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
   const [showSpectrum, setShowSpectrum] = useState(false);
 
   const stableTimerRef = useRef<number | null>(null);
-  const smootherRef = useRef(new MedianSmoother());
+  const smootherRef = useRef(new TunerPitchFilter());
   const holdRef = useRef(new InTuneHold());
   const soundDecayTimerRef = useRef<number | null>(null);
+  const activeTrackRef = useRef<StringSpec | null>(null);
+  const lastFreqRef = useRef(0);
   // Последний показанный уровень входа: VU-метр обновляется только на заметном
   // изменении, иначе шум в доли децибела перерисовывал весь экран на каждом кадре.
   const shownLevelDbRef = useRef(-100);
+
+  const quietRange = React.useMemo(() => openStringRange(tuning, a4), [tuning, a4]);
 
   // Хранилище актуальных настроек для обработчика аудиопотока
   const latestConfigRef = useLatest({
     tuning,
     a4,
+    quietRange,
     inTuneThreshold,
     lockedStringIndex,
     autoAdvance,
@@ -115,7 +131,10 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
     setTargetFreq(0);
     setCents(0);
     setIsStableTuned(false);
+    setHoldProgress(0);
     setIsSoundActive(false);
+    activeTrackRef.current = null;
+    lastFreqRef.current = 0;
     smootherRef.current.reset();
     holdRef.current.reset();
     if (stableTimerRef.current) {
@@ -124,26 +143,48 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
     }
   }, [tuningResetKey]);
 
-  // Интеллектуальный подбор струны
-  const findBestString = useCallback((freq: number, curTuning: Tuning, curA4: number, lockedIdx: number | null): StringSpec => {
-    // Если струна выбрана вручную, проверяем, не играет ли пользователь другую струну
-    if (lockedIdx !== null && curTuning.strings[lockedIdx]) {
-      const lockedStr = curTuning.strings[lockedIdx];
-      const lockedFreq = midiToFrequency(lockedStr.open.midi, curA4);
-      const diffCents = Math.abs(calculateCents(freq, lockedFreq));
+  const lockedString = lockedStringIndex !== null ? tuning.strings[lockedStringIndex] ?? null : null;
+  const isAutoDetect = lockedString === null;
 
-      // Если звук близок к выбранной струне (в пределах 2.5 полутонов = 250 центов), остаёмся на ней
-      if (diffCents <= 250) {
-        return lockedStr;
-      }
+  // Смена выбранной струны или переключение режима «Автоопределение» сбрасывают
+  // прошлые показания сразу в рендере, чтобы цель и нота обновлялись мгновенно (#116).
+  const [prevLockedIdx, setPrevLockedIdx] = useState(lockedStringIndex);
+  if (prevLockedIdx !== lockedStringIndex) {
+    setPrevLockedIdx(lockedStringIndex);
+    setActiveString(null);
+    setMeasuredFreq(0);
+    setTargetFreq(0);
+    setCents(0);
+    setIsSoundActive(false);
+    setIsStableTuned(false);
+    setHoldProgress(0);
+  }
+
+  useEffect(() => {
+    activeTrackRef.current = null;
+    lastFreqRef.current = 0;
+    smootherRef.current.reset();
+    holdRef.current.reset();
+    if (stableTimerRef.current) {
+      clearTimeout(stableTimerRef.current);
+      stableTimerRef.current = null;
     }
+    if (soundDecayTimerRef.current) {
+      clearTimeout(soundDecayTimerRef.current);
+      soundDecayTimerRef.current = null;
+    }
+  }, [lockedStringIndex]);
 
-    // Иначе (или если звук далёк от выбранной струны) — автоматически находим ближайшую струну
-    return findClosestString(freq, curTuning.strings, curA4);
-  }, []);
+  useEffect(() => {
+    if (!autoAdvance && stableTimerRef.current) {
+      clearTimeout(stableTimerRef.current);
+      stableTimerRef.current = null;
+    }
+  }, [autoAdvance]);
 
   // Подписка на глобальный AudioEngine
   useEffect(() => {
+    sharedAudioEngine.setMinRmsDb(TUNER_MIN_RMS_DB);
     const unsubscribe = sharedAudioEngine.subscribe((estimate: PitchEstimate) => {
       // Порог в 1 дБ: на глаз шкала не меняется, а ререндеров становится в разы меньше.
       if (Math.abs(estimate.rms - shownLevelDbRef.current) >= 1) {
@@ -152,43 +193,69 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       }
       setIsClipping(estimate.isClipping);
 
-      // Проверка наличия распознаваемого тона
-      if (estimate.isSilent || estimate.frequency <= 0 || estimate.clarity < 0.40) {
+      // На тихом входе даже гул и высокие обертоны бывают периодическими.
+      // Отсекаем их после определения частоты, до сглаживания и выбора струны.
+      const { minFreq, maxFreq } = latestConfigRef.current.quietRange;
+      const outsideQuietRange = estimate.rms < DEFAULT_MIN_RMS_DB &&
+        (estimate.frequency < minFreq || estimate.frequency > maxFreq);
+      const scheduleSoundDecay = () => {
         if (!soundDecayTimerRef.current) {
           soundDecayTimerRef.current = window.setTimeout(() => {
+            activeTrackRef.current = null;
+            lastFreqRef.current = 0;
             setIsSoundActive(false);
             setIsStableTuned(false);
+            setHoldProgress(0);
             soundDecayTimerRef.current = null;
           }, 1200);
         }
+      };
+
+      // Порог чёткости 0.55 отсекает широкополосный щелчок медиатора и стук по корпусу,
+      // но не обрывает удержание на обмоточной D3 при лёгком дребезге (#116).
+      if (estimate.isSilent || estimate.frequency <= 0 || estimate.clarity < 0.55 || outsideQuietRange) {
+        scheduleSoundDecay();
         return;
       }
-
-      // Звук есть — отменяем затухание
-      if (soundDecayTimerRef.current) {
-        clearTimeout(soundDecayTimerRef.current);
-        soundDecayTimerRef.current = null;
-      }
-      setIsSoundActive(true);
 
       const {
         tuning: curTuning,
         a4: curA4,
         inTuneThreshold: curThreshold,
         lockedStringIndex: curLockedIdx,
-        autoAdvance: curAutoAdvance,
-        onSelectString: curOnSelect
+        autoAdvance: curAutoAdvance
       } = latestConfigRef.current;
 
-      // Медиана по последним кадрам: выброс на атаке щипка или одиночная октавная
-      // ошибка детектора не должны дёргать стрелку и переключать струну.
+      // На хвосте затухания в авторежиме октавный призрак (220 Гц у A2, 123.5 Гц у B3)
+      // не должен перебрасывать тюнер на соседнюю струну и сбрасывать шкалу (#116).
+      if (
+        curLockedIdx === null &&
+        isOctaveGhostOfActive(estimate.frequency, curTuning, curA4, activeTrackRef.current, lastFreqRef.current)
+      ) {
+        scheduleSoundDecay();
+        return;
+      }
+
+      // Фильтр атаки + медиана + плавное сглаживание: пока атака нового щипка не
+      // подтверждена двумя согласованными кадрами, не дёргаем стрелку и выбор струны.
       const now = performance.now();
       const freq = smootherRef.current.push(estimate.frequency, now);
+      if (freq === null) return;
+
+      // Устойчивый звук есть — отменяем затухание
+      if (soundDecayTimerRef.current) {
+        clearTimeout(soundDecayTimerRef.current);
+        soundDecayTimerRef.current = null;
+      }
+      setIsSoundActive(true);
+
       // Состояние меняется только сверх отображаемой точности (0,1 Гц, 0,1 цента):
       // дрожание в сотых долях перерисовывало весь экран на каждом кадре (#14).
       setMeasuredFreq(roundTo(freq, 0.1));
 
-      const currentTargetStr = findBestString(freq, curTuning, curA4, curLockedIdx);
+      const currentTargetStr = resolveTuningTarget(freq, curTuning, curA4, curLockedIdx);
+      activeTrackRef.current = currentTargetStr;
+      lastFreqRef.current = freq;
       setActiveString(currentTargetStr);
 
       const tFreq = midiToFrequency(currentTargetStr.open.midi, curA4);
@@ -197,13 +264,16 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       const dCents = calculateCents(freq, tFreq);
       setCents(roundTo(dCents, 0.1));
 
-      // Проверка удержания строя. Струна считается настроенной не по одному
-      // кадру в допуске, а после непрерывного удержания: иначе её засчитывал бы
-      // пролёт частоты через цель во время подтяжки.
-      const inTune = Math.abs(dCents) <= curThreshold;
+      // Проверка удержания строя с небольшим гистерезисом на выходе (±2¢), чтобы
+      // естественные колебания живой струны на границе ±5¢ не обнуляли прогресс (#116).
       const currentIdx = curTuning.strings.findIndex(s => s.stringNumber === currentTargetStr.stringNumber);
+      const effectiveThreshold = holdRef.current.isHolding(currentIdx, now)
+        ? curThreshold + IN_TUNE_HYSTERESIS_CENTS
+        : curThreshold;
+      const inTune = Math.abs(dCents) <= effectiveThreshold;
       const hold = holdRef.current.update(currentIdx, inTune, now);
       setIsStableTuned(hold.stable);
+      setHoldProgress(roundTo(holdRef.current.getProgress(now), 0.05));
 
       if (hold.justBecameStable && currentIdx !== -1) {
         setTunedStrings(prev => (prev.has(currentIdx) ? prev : new Set(prev).add(currentIdx)));
@@ -219,8 +289,9 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
         // Автопереход к следующей струне в режиме мастера
         if (curAutoAdvance && !stableTimerRef.current) {
           stableTimerRef.current = window.setTimeout(() => {
-            if (currentIdx < curTuning.strings.length - 1) {
-              curOnSelect(currentIdx + 1);
+            const latest = latestConfigRef.current;
+            if (latest.autoAdvance && currentIdx < latest.tuning.strings.length - 1) {
+              latest.onSelectString(currentIdx + 1);
             }
             stableTimerRef.current = null;
           }, AUTO_ADVANCE_AFTER_STABLE_MS);
@@ -232,13 +303,15 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
     });
 
     return () => {
+      sharedAudioEngine.setMinRmsDb(undefined);
       unsubscribe();
       if (stableTimerRef.current) clearTimeout(stableTimerRef.current);
       if (soundDecayTimerRef.current) clearTimeout(soundDecayTimerRef.current);
     };
-  }, [findBestString, latestConfigRef]);
+  }, [latestConfigRef]);
 
   const [isPlayingSample, setIsPlayingSample] = useState(false);
+  const [isMicSuppressed, setIsMicSuppressed] = useState(false);
   const timeouts = useTimeouts();
 
   // Микрофон выключили — здесь, с другого экрана или из шапки — или поток
@@ -249,30 +322,64 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
     if (!isListening) {
       setIsSoundActive(false);
       setIsStableTuned(false);
+      setHoldProgress(0);
+      setIsMicSuppressed(false);
       setMeasuredFreq(0);
+      setInputLevelDb(-100);
+      setIsClipping(false);
     }
   }
 
+  useEffect(() => {
+    if (!isListening) {
+      shownLevelDbRef.current = -100;
+      activeTrackRef.current = null;
+      lastFreqRef.current = 0;
+    }
+  }, [isListening]);
+
   // Обработчики стабильны между кадрами: иначе мемоизированные чипы
   // перерисовывались бы вместе с экраном (#14).
-  const handlePlayReference = useCallback((str: StringSpec) => {
+  const playReferenceTone = useCallback((str: StringSpec, brief = false) => {
     const f = midiToFrequency(str.open.midi, a4);
-    playGuitarString(f, 2.8);
+    const suppressMs = brief
+      ? playGuitarString(f, 0.85, 0.55, 200)
+      : playGuitarString(f, 2.8);
     setIsPlayingSample(true);
-    timeouts.set(() => setIsPlayingSample(false), 1200, 'sample');
+    timeouts.set(() => setIsPlayingSample(false), brief ? 900 : 1200, 'sample');
+    if (suppressMs > 0) {
+      setIsMicSuppressed(true);
+      timeouts.set(() => setIsMicSuppressed(false), suppressMs, 'suppress');
+    }
   }, [a4, timeouts]);
 
-  const handleChipClick = useCallback((idx: number) => {
-    onSelectString(lockedStringIndex === idx ? null : idx);
-    const str = tuning.strings[idx];
-    if (str) handlePlayReference(str);
-  }, [onSelectString, lockedStringIndex, tuning, handlePlayReference]);
+  const handlePlayReference = useCallback((str: StringSpec) => {
+    playReferenceTone(str, false);
+  }, [playReferenceTone]);
 
-  const currentTargetStr = activeString
-    ? activeString
-    : (lockedStringIndex !== null ? tuning.strings[lockedStringIndex] : tuning.strings[0]);
+  // Нажатие на чип выключает автоопределение, жёстко фиксирует выбранную струну
+  // и сразу воспроизводит её эталонный звук (#116). При включённом микрофоне
+  // эталон звучит коротко (~0,85 с вместо 2,8 с), чтобы не пропускать первые щипки.
+  const handleChipClick = useCallback((idx: number) => {
+    onSelectString(idx);
+    const str = tuning.strings[idx];
+    if (str) playReferenceTone(str, isListening);
+  }, [onSelectString, tuning, playReferenceTone, isListening]);
+
+  const handleAutoDetectChange = (enabled: boolean) => {
+    if (enabled) {
+      onSelectString(null);
+    } else {
+      onSelectString(selectManualStringIndex(tuning, activeString));
+    }
+  };
+
+  const currentTargetStr = resolveDisplayedString(tuning, lockedStringIndex, activeString);
   const currentDisplayNote = currentTargetStr ? currentTargetStr.open : (tuning.strings[0]?.open || { name: 'E', octave: 2, midi: 40 });
   const displayNoteName = formatNoteName(currentDisplayNote.name, notation);
+  const displayedTargetFreq = lockedString
+    ? midiToFrequency(lockedString.open.midi, a4)
+    : targetFreq;
 
   const handlePlayCurrentNote = () => {
     if (currentTargetStr) {
@@ -311,21 +418,29 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
           : 'active';
 
   // Определение команды действия тюнера (FR-TN-18). Тон задаёт цвет плашки.
-  let actionCommandText = 'Сыграйте струну';
-  let actionTone: 'idle' | 'in' | 'near' | 'off' = 'idle';
+  let actionCommandText = lockedString
+    ? `Сыграйте ${lockedString.stringNumber}-ю струну`
+    : 'Сыграйте струну';
+  let actionTone: 'idle' | 'ref' | 'in' | 'near' | 'off' = 'idle';
   let ActionIcon = Music;
 
-  if (isListening && measuredFreq > 0 && isSoundActive) {
-    if (Math.abs(cents) <= inTuneThreshold) {
-      actionCommandText = 'В СТРОЕ';
+  if (isListening && isMicSuppressed) {
+    // Пока звучит эталон, микрофон приглушён — честно показываем это, чтобы
+    // пользователь не дёргал струну в пустоту (#116).
+    actionCommandText = 'Звучит эталон…';
+    actionTone = 'ref';
+    ActionIcon = Volume2;
+  } else if (isListening && measuredFreq > 0 && isSoundActive) {
+    if (Math.abs(cents) <= inTuneThreshold || isStableTuned) {
+      actionCommandText = isStableTuned ? 'В СТРОЕ ✓' : 'В СТРОЕ';
       actionTone = 'in';
       ActionIcon = CheckCircle2;
     } else if (cents < 0) {
-      actionCommandText = 'ПОДТЯНУТЬ';
+      actionCommandText = cents > -15 ? 'ЧУТЬ ПОДТЯНУТЬ' : 'ПОДТЯНУТЬ';
       actionTone = cents > -15 ? 'near' : 'off';
       ActionIcon = RotateCcw; // Натяжение колка
     } else {
-      actionCommandText = 'ОСЛАБИТЬ';
+      actionCommandText = cents < 15 ? 'ЧУТЬ ОСЛАБИТЬ' : 'ОСЛАБИТЬ';
       actionTone = cents < 15 ? 'near' : 'off';
       ActionIcon = RotateCw; // Спуск колка
     }
@@ -338,7 +453,12 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       : null;
 
   // Заполнение VU-метра и его цвет: перегрузка, громкий сигнал, обычный.
-  const vuLevel = `${Math.max(0, Math.min(100, (inputLevelDb + 60) * 2))}%`;
+  // Пол шкалы совпадает с порогом тишины тюнера, чтобы фоновый шум не держал
+  // полосу постоянно заполненной.
+  const vuLevel = `${Math.max(
+    0,
+    Math.min(100, ((inputLevelDb - TUNER_MIN_RMS_DB) * 100) / (VU_MAX_DB - TUNER_MIN_RMS_DB))
+  )}%`;
   const vuFillClass = isClipping
     ? 'tun-vu-fill tun-vu-fill--clip'
     : inputLevelDb > -25
@@ -350,7 +470,7 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       {/* Заголовок и селектор строя */}
       <div className="tun-header">
         <div>
-          <span className="eyebrow">Монофонический тюнер</span>
+          <span className="eyebrow">Настройка инструмента</span>
           <h2 className="tun-title">{tuning.name}</h2>
         </div>
 
@@ -380,6 +500,7 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
           <div className="tun-vu-track">
             <div
               className={vuFillClass}
+              data-testid="tuner-vu-fill"
               style={{ '--tun-vu-level': vuLevel } as React.CSSProperties}
             />
           </div>
@@ -406,35 +527,56 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
         onPlayReference={handlePlayReference}
       />
 
-      {/* Опции: Режим автоопределения / Мастер настройки */}
+      {/* Опции: Автоопределение струны и Мастер настройки */}
       <div className="tun-options">
-        <div className="tun-mode">
-          <Compass size={14} color="var(--brand)" />
-          <span>
-            {lockedStringIndex !== null
-              ? `Приоритет: ${tuning.strings[lockedStringIndex]?.stringNumber}-я струна (автопереключение при смене струны)`
-              : 'Автоопределение струны: активно'}
-          </span>
-        </div>
         <div className="tun-mode-controls">
-          <label className="tun-master">
+          <label
+            className="tun-flag"
+            title="Тюнер сам определяет, какую струну вы играете. Снимите галочку или нажмите на струну выше, чтобы настраивать только её"
+          >
+            <input
+              type="checkbox"
+              checked={isAutoDetect}
+              onChange={(e) => handleAutoDetectChange(e.target.checked)}
+              name="auto-detect"
+              data-testid="auto-detect"
+              className="tun-flag-input"
+            />
+            <span>Автоопределение струны</span>
+          </label>
+
+          <label
+            className="tun-flag"
+            title="После настройки струны автоматически переходить к следующей"
+          >
             <input
               type="checkbox"
               checked={autoAdvance}
               onChange={(e) => setAutoAdvance(e.target.checked)}
               name="auto-advance"
               data-testid="master-mode"
-              className="tun-master-input"
+              className="tun-flag-input"
             />
-            Мастер (автошаг)
+            <span>Мастер (автошаг)</span>
           </label>
-          {lockedStringIndex !== null && (
-            <button
-              onClick={() => onSelectString(null)}
-              className="tun-reset"
-            >
-              Сброс на авто
-            </button>
+        </div>
+
+        <div
+          className={isAutoDetect ? 'tun-mode' : 'tun-mode tun-mode--locked'}
+          data-testid="tuner-mode-status"
+        >
+          {isAutoDetect ? (
+            <>
+              <Compass size={14} className="tun-mode-icon" aria-hidden="true" />
+              <span>Сыграйте любую струну — или нажмите на нужную выше, чтобы настраивать только её</span>
+            </>
+          ) : (
+            <>
+              <Lock size={14} className="tun-mode-icon" aria-hidden="true" />
+              <span>
+                Настраивается {lockedString.stringNumber}-я струна ({displayNoteName}{currentDisplayNote.octave}) — тюнер не переключится на другие
+              </span>
+            </>
           )}
         </div>
       </div>
@@ -448,9 +590,16 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
           data-testid="tuner-action"
           className={actionTone === 'idle' ? 'tun-action' : `tun-action tun-action--${actionTone}`}
         >
+          {actionTone === 'in' && holdProgress > 0 && (
+            <span
+              aria-hidden="true"
+              className="tun-action-progress"
+              style={{ '--tun-hold': `${Math.round(holdProgress * 100)}%` } as React.CSSProperties}
+            />
+          )}
           <ActionIcon size={16} />
           <span>{actionCommandText}</span>
-          {isListening && measuredFreq > 0 && isSoundActive && Math.abs(cents) > inTuneThreshold && (
+          {isListening && !isMicSuppressed && measuredFreq > 0 && isSoundActive && Math.abs(cents) > inTuneThreshold && !isStableTuned && (
             <span className="mono tun-action-cents">
               ({cents > 0 ? `+${cents.toFixed(0)}` : cents.toFixed(0)}¢)
             </span>
@@ -497,9 +646,9 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
         </button>
 
         {/* Частоты: измеренная / целевая */}
-        <div className={isSoundActive ? 'mono tun-freqs' : 'mono tun-freqs tun-freqs--dim'}>
+        <div className={isSoundActive || lockedString !== null ? 'mono tun-freqs' : 'mono tun-freqs tun-freqs--dim'}>
           <span>Измерено: <strong data-testid="tuner-measured" className="tun-freq-value">{measuredFreq > 0 ? `${measuredFreq.toFixed(1)} Гц` : '—'}</strong></span>
-          <span>Цель: <strong data-testid="tuner-target" className="tun-freq-value">{targetFreq > 0 ? `${targetFreq.toFixed(1)} Гц` : '—'}</strong></span>
+          <span>Цель: <strong data-testid="tuner-target" className="tun-freq-value">{displayedTargetFreq > 0 ? `${displayedTargetFreq.toFixed(1)} Гц` : '—'}</strong></span>
         </div>
 
         {/* Нелинейная шкала центов */}

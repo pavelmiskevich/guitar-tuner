@@ -13,8 +13,8 @@ import type { InstrumentType, Tuning } from './tunings';
 import { createStringsFromMidi } from './tunings';
 import { INSTRUMENT_TYPES, MAX_STRING_MIDI, MIN_STRING_MIDI } from './storage';
 
-export type FretboardViewMode = 'explore' | 'scales' | 'chords';
-export type LabelMode = 'note' | 'degree';
+type FretboardViewMode = 'explore' | 'scales' | 'chords';
+type LabelMode = 'note' | 'degree';
 export type TabId = 'tuner' | 'fretboard' | 'chord-check' | 'metronome' | 'ear-training';
 
 export interface FretboardShareState {
@@ -36,8 +36,8 @@ export type DecodedFretboardState = Partial<Omit<FretboardShareState, 'tuning'>>
 const TAB_IDS: TabId[] = ['tuner', 'fretboard', 'chord-check', 'metronome', 'ear-training'];
 const VIEW_MODES: FretboardViewMode[] = ['explore', 'scales', 'chords'];
 
-export const MAX_FRET = 24;
-export const DEFAULT_FRET_RANGE = { from: 0, to: 15 };
+const MAX_FRET = 24;
+const DEFAULT_FRET_RANGE = { from: 0, to: 15 };
 
 /** Ссылки старого формата всегда несли mode= — по нему узнаём гриф без tab=. */
 const LEGACY_FRETBOARD_KEY = 'mode';
@@ -173,7 +173,7 @@ function parseStrings(raw: string | null): number[] | null {
 }
 
 /** Префикс id строя, собранного из ссылки, — по нему его не спутать с сохранённым. */
-export const SHARED_TUNING_ID_PREFIX = 'shared-';
+const SHARED_TUNING_ID_PREFIX = 'shared-';
 
 /**
  * Строй из ссылки: сперва ищем среди доступных получателю (пресеты + его

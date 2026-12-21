@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 
-export interface FakeMic {
+interface FakeMic {
   setFrequency(freq: number): void;
   setCents(note: string, cents: number, a4?: number): void;
   /**

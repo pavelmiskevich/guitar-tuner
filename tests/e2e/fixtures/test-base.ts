@@ -2,7 +2,7 @@ import { test as base, expect } from '@playwright/test';
 import type { BrowserContext } from '@playwright/test';
 import { installFakeMic } from './fake-mic';
 
-export const STORAGE_KEYS = [
+const STORAGE_KEYS = [
   'gt_tuning',
   'gt_a4',
   'gt_notation',

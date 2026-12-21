@@ -24,7 +24,7 @@ export const OPEN_STRINGS_ID = 'open-strings';
  * «Открытые струны» — единственная аппликатура, верная для любого строя:
  * строится по числу струн, а не шестью нулями.
  */
-export function openStringsVoicing(tuning: Tuning): Voicing {
+function openStringsVoicing(tuning: Tuning): Voicing {
   return {
     id: OPEN_STRINGS_ID,
     name: 'Открытые струны',

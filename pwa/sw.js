@@ -16,7 +16,9 @@
 const BUILD_HASH = '__BUILD_HASH__';
 const PRECACHE = /* __PRECACHE__ */ [];
 
-const CACHE_NAME = `gt-precache-${BUILD_HASH}`;
+const CACHE_PREFIX = `gt-precache:${encodeURIComponent(new URL(self.registration.scope).pathname)}:`;
+const CACHE_NAME = `${CACHE_PREFIX}${BUILD_HASH}`;
+const LEGACY_CACHE_NAME = /^(?:gt-precache-[0-9a-f]{12}|night-rehearsal-v[12])$/;
 /** Сколько ждать сеть при открытии страницы, прежде чем отдать копию из кэша. */
 const NAVIGATION_TIMEOUT_MS = 3000;
 
@@ -38,14 +40,32 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-  // Кэши прошлых сборок (и старые night-rehearsal-*) больше не нужны.
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map(deleteOutdatedCache)))
       .then(() => self.clients.claim())
   );
 });
+
+async function deleteOutdatedCache(key) {
+  if (key.startsWith(CACHE_PREFIX)) {
+    await caches.delete(key);
+    return;
+  }
+  if (!LEGACY_CACHE_NAME.test(key)) return;
+
+  // У старых кэшей область не входила в имя. Удаляем кэш, только если
+  // все сохранённые адреса index.html относятся к текущей регистрации.
+  const cache = await caches.open(key);
+  const indexUrls = new Set();
+  for (const request of await cache.keys()) {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith('/index.html')) indexUrls.add(url.origin + url.pathname);
+  }
+
+  if (indexUrls.size === 1 && indexUrls.has(INDEX_URL)) await caches.delete(key);
+}
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;

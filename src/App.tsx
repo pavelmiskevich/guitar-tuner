@@ -76,7 +76,7 @@ function resolveInitialTuning(): Tuning {
   return DEFAULT_TUNING;
 }
 
-export const App: React.FC = () => {
+const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<TabId>(() => parseTabFromHash(initialHash) ?? 'tuner');
   const [currentTuning, setCurrentTuning] = useState<Tuning>(resolveInitialTuning);
   const [customTunings, setCustomTunings] = useState<Tuning[]>(loadSavedCustomTunings);
