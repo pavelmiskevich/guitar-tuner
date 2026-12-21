@@ -7,8 +7,11 @@
  *
  * Стратегии:
  *  - навигация — сеть с таймаутом, при отказе или задержке — index.html из кэша;
+ *    честный 3xx-редирект проходит насквозь, без подмены копией;
  *  - файлы сборки (assets, шрифты, иконки, манифест) — из кэша, без сети:
- *    они версионированы хэшем сборки в имени кэша;
+ *    они версионированы хэшем сборки в имени кэша; в кэш кладём только ответы
+ *    с правильным Content-Type — в окне выкладки SPA-заглушка отдаёт index.html
+ *    со статусом 200 вместо отсутствующих файлов, и такие подмены его отравят (#119);
  *  - всё остальное — сеть как есть, без подмен: index.html вместо скрипта или
  *    картинки ломал бы страницу хуже, чем честная сетевая ошибка.
  */
@@ -31,13 +34,34 @@ self.addEventListener('install', (event) => {
   // визите воркер регистрируется уже после загрузки бандла, и без этого
   // офлайн-запуск получал index.html без скриптов — белый экран.
   // cache: 'reload' — мимо HTTP-кэша браузера, чтобы не законсервировать старую копию.
-  event.waitUntil(
-    caches
-      .open(CACHE_NAME)
-      .then((cache) => cache.addAll(PRECACHE.map((path) => new Request(toUrl(path), { cache: 'reload' }))))
-      .then(() => self.skipWaiting())
-  );
+  event.waitUntil(precacheAll().then(() => self.skipWaiting()));
 });
+
+async function precacheAll() {
+  const cache = await caches.open(CACHE_NAME);
+  try {
+    await Promise.all(
+      PRECACHE.map(async (path) => {
+        const request = new Request(toUrl(path), { cache: 'reload' });
+        const response = await fetch(request);
+        if (!response.ok) throw new Error(`precache ${path}: HTTP ${response.status}`);
+        // Во время выкладки или отката отсутствующие /assets/* и /fonts/*
+        // серверы отдают index.html со статусом 200 (SPA-заглушка). Сохранённая
+        // вместо скрипта страница уходит в белый экран и ломает офлайн (#119).
+        const type = response.headers.get('content-type') ?? '';
+        if (!path.endsWith('.html') && type.includes('text/html')) {
+          throw new Error(`precache ${path}: сервер ответил страницу вместо файла`);
+        }
+        await cache.put(request, response);
+      }),
+    );
+  } catch (error) {
+    // Недостаточный кэш хуже отсутствия: убираем его и не перехватываем управление —
+    // старый воркер с рабочим кэшем остаётся до следующей попытки установки.
+    await caches.delete(CACHE_NAME);
+    throw error;
+  }
+}
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
@@ -109,7 +133,10 @@ async function handleNavigation(request) {
 
   try {
     const response = await Promise.race([network, timeout]);
-    if (response && response.ok) return response;
+    // Навигационный запрос идёт с redirect: manual, и 3xx приходит как
+    // opaqueredirect с ok === false. Это настоящий ответ сервера: подмена
+    // кэшированной копией убила бы редирект (#119).
+    if (response && (response.ok || response.type === 'opaqueredirect')) return response;
 
     // Сеть молчит дольше таймаута или сервер ответил ошибкой — копия из кэша
     // лучше. Если копии нет, остаётся только то, что даст сеть.

@@ -299,16 +299,34 @@ your-domain.com {
     # его перестановка атомарна (см. Шаг 2).
     root * <WEBROOT>/current
     file_server
+
+    # Отсутствующие хэшированные ассеты и шрифты — честный 404. Без этого
+    # SPA-заглушка ниже отдаёт на них index.html со статусом 200, и в окне
+    # выкладки/отката страница попадает в прекэш service worker вместо скриптов
+    # и стилей: белый экран и потерянный офлайн (#119).
+    @missing {
+        path /assets/* /fonts/*
+        not file
+    }
+    respond @missing "not found" 404
+
     try_files {path} /index.html
 
     # Бандлы содержат хэш содержимого в имени: другое содержимое — другое имя,
-    # поэтому их можно кэшировать навсегда.
-    @assets path /assets/*
+    # поэтому их можно кэшировать навсегда. Условие `file` нужно, чтобы длинный
+    # Cache-Control не получали 404-ответы.
+    @assets {
+        path /assets/*
+        file
+    }
     header @assets Cache-Control "public, max-age=31536000, immutable"
 
     # Шрифты лежат под постоянными именами, поэтому без immutable: месяц кэша
     # даёт весь выигрыш, но позволяет заменить файл, не меняя ссылку.
-    @fonts path /fonts/*
+    @fonts {
+        path /fonts/*
+        file
+    }
     header @fonts Cache-Control "public, max-age=2592000"
 
     # Страница, service worker и манифест обязаны проверяться при каждом заходе:
@@ -376,6 +394,20 @@ server {
     # Поддержка SPA-роутинга
     location / {
         try_files $uri $uri/ /index.html;
+    }
+
+    # Отсутствующие ассеты и шрифты — 404, а не index.html из SPA-заглушки:
+    # страница со статусом 200 вместо скрипта отравляет прекэш service worker
+    # в окне выкладки (#119). try_files =404 не даёт fallback'у сработать здесь.
+    location ^~ /assets/ {
+        try_files $uri =404;
+        expires 1y;
+        add_header Cache-Control "public, no-transform";
+    }
+
+    location ^~ /fonts/ {
+        try_files $uri =404;
+        expires 30d;
     }
 
     # Кэширование статических ассетов

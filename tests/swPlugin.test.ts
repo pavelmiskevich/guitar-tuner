@@ -13,7 +13,9 @@ describe('Список файлов для кэша service worker', () => {
       'assets/index-abc.js.map',
       '.vite/manifest.json',
       'fonts/manrope-latin.woff2',
-      'manifest.json'
+      'manifest.json',
+      'robots.txt',
+      'sitemap.xml'
     ];
     expect(selectPrecache(files)).toEqual([
       'assets/index-abc.js',

@@ -21,14 +21,19 @@ const SW_FILE = 'sw.js';
 const HASH_PLACEHOLDER = '__BUILD_HASH__';
 const PRECACHE_PLACEHOLDER = '/* __PRECACHE__ */ []';
 
+/** Файлы поисковиков: приложение их не читает, а сбой на них сорвал бы установку кэша. */
+const SEARCH_ENGINE_FILES = new Set(['robots.txt', 'sitemap.xml']);
+
 /**
  * Какие файлы сборки кэшировать заранее: всё, кроме самого воркера,
- * карт исходников и служебных файлов. Порядок стабильный — от него зависит хэш.
+ * карт исходников, служебных файлов поисковиков и скрытых каталогов.
+ * Порядок стабильный — от него зависит хэш.
  */
 export function selectPrecache(files: readonly string[]): string[] {
   return files
     .filter((file) => file !== SW_FILE)
     .filter((file) => !file.endsWith('.map'))
+    .filter((file) => !SEARCH_ENGINE_FILES.has(file))
     .filter((file) => !file.split('/').some((part) => part.startsWith('.')))
     .sort();
 }
