@@ -267,6 +267,29 @@ describe('PitchDetector (McLeod NSDF Algorithm)', () => {
     }
   });
 
+  it.each([82.407, 110, 146.832])('удерживает октаву %s Гц при сильной второй гармонике и негармоническом обертоне (#144)', (f0) => {
+    // Обертон 16,5·f0 расщепляет вершину у полного периода. Меняем фазу
+    // с шагом в 1/30 с: у A2 и D3 скачок проявляется только на части кадров.
+    const buffer = new Float32Array(bufferSize);
+    for (const scale of [0.00018, 0.14]) { // около −78 и −20 dBFS
+      for (let frame = 0; frame < 30; frame++) {
+        for (let i = 0; i < bufferSize; i++) {
+          const x = 2 * Math.PI * f0 * (frame / 30 + i / sampleRate);
+          buffer[i] = scale * (
+            0.15 * Math.sin(x) + Math.sin(2 * x) + 0.06 * Math.sin(3 * x) +
+            0.05 * Math.sin(4 * x) + 0.18 * Math.sin(16.5 * x)
+          );
+        }
+
+        const { frequency } = detector.detectPitch(buffer, { minRmsDb: TUNER_MIN_RMS_DB });
+        // Обертон смещает оценку примерно на 34 цента даже в v0.1.14.
+        const label = `кадр ${frame}, амплитуда ${scale}, получено ${frequency.toFixed(2)} Гц`;
+        expect(frequency, label).toBeGreaterThan(0);
+        expect(Math.abs(calculateCents(frequency, f0)), label).toBeLessThan(40);
+      }
+    }
+  });
+
   it('у нижней границы принимает вершину NSDF, но не оборванный подъём (#121)', () => {
     const atLimit = detector.detectPitch(generateSineBuffer(40, sampleRate, bufferSize), { minFreq: 40 });
     expect(atLimit.frequency).toBeCloseTo(40, 2);
