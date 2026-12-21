@@ -6,6 +6,34 @@ async function startMic(page: import('@playwright/test').Page) {
   await expect(page.getByTestId('mic-status')).toBeVisible();
 }
 
+/**
+ * Доводим 1-ю струну до статуса «настроена» в режиме мастера с замороженными
+ * часами страницы. Удержание набирается от runFor, а отложенный автошаг
+ * (через 800 мс выбрать 2-ю струну) остаётся висеть — его и проверяют тесты #80.
+ */
+async function queueMasterStep(page: import('@playwright/test').Page) {
+  await page.clock.install();
+  await page.goto('/');
+  await startMic(page);
+  await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('E4'));
+  // Атака и переход частоты должны целиком уйти в живом аудио: оценки на паузе
+  // читают буфер медленнее реального времени, и смесь частот в нём залипает
+  // в сглаживании — удержание тогда не набирается никогда.
+  await expect(page.getByTestId('tuner-note')).toHaveText('E', { timeout: 8_000 });
+  await expect(page.getByTestId('tuner-measured')).toHaveText('329.6 Гц', { timeout: 8_000 });
+  await page.waitForTimeout(1_500);
+
+  // Pending-таймеров ещё нет — переносим часы в будущее (прыжок безопасен) и останавливаем.
+  await page.clock.pauseAt(Date.now() + 2_000);
+  await page.getByTestId('master-mode').check();
+  await expect.poll(async () => {
+    await page.clock.runFor(100);
+    // Короткая реальная пауза: за неё буфер микрофона успевает обновиться.
+    await page.waitForTimeout(50);
+    return page.getByTestId('string-chip-1').getAttribute('data-tuned');
+  }, { timeout: 15_000 }).toBe('true');
+}
+
 test.describe('тюнер', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
@@ -305,6 +333,33 @@ test.describe('тюнер', () => {
     await expect(page.getByTestId('string-chip-5')).toHaveAttribute('data-state', 'active', {
       timeout: 10_000,
     });
+  });
+
+  test('выключение мастера отменяет отложенный автошаг (#80)', async ({ page }) => {
+    await queueMasterStep(page);
+    const master = page.getByTestId('master-mode');
+    await master.uncheck();
+
+    await page.clock.runFor(1_000);
+
+    // Автошаг на 2-ю струну отменён: мастер выключен, автоопределение осталось
+    // включено, 2-я струна не выбрана.
+    await expect(master).not.toBeChecked();
+    await expect(page.getByTestId('auto-detect')).toBeChecked();
+    await expect(page.getByTestId('string-chip-2')).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  test('ручной выбор струны не перебивается отложенным автошагом (#80)', async ({ page }) => {
+    await queueMasterStep(page);
+    const thirdString = page.getByTestId('string-chip-3');
+    await thirdString.click();
+    await expect(thirdString).toHaveAttribute('aria-pressed', 'true');
+
+    // Смена выбранной струны снимает и отложенный шаг: после прохождения 800 мс
+    // 2-я струна (след по мастеру) не выбирается, выбор пользователя держится.
+    await page.clock.runFor(1_000);
+    await expect(thirdString).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('string-chip-2')).toHaveAttribute('aria-pressed', 'false');
   });
 
   test('учитывает эталон A4 = 432 Гц', async ({ page }) => {
