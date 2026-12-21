@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { renderPluckedString } from '../src/audio/synth';
 import { midiToFrequency, calculateCents } from '../src/domain/notes';
 import { TUNING_PRESETS } from '../src/domain/tunings';
@@ -70,5 +70,137 @@ describe('Синтез щипка струны', () => {
       const cents = calculateCents(measured, target);
       expect(Math.abs(cents), `A4 при ${sampleRate}: ${cents.toFixed(2)}¢`).toBeLessThan(1);
     }
+  });
+});
+
+// ——— playGuitarString: жизнь AudioContext (#123) ———
+
+const h = vi.hoisted(() => {
+  class FakeSource {
+    buffer: unknown = null;
+    onended: (() => void) | null = null;
+    started = 0;
+    disconnected = false;
+    connect() {}
+    disconnect() {
+      this.disconnected = true;
+    }
+    start() {
+      this.started++;
+    }
+  }
+  class FakeCtx {
+    state: string = 'running';
+    sampleRate = 48000;
+    currentTime = 0;
+    destination = {};
+    resumeCalls = 0;
+    resumeSettled = 0;
+    sources: FakeSource[] = [];
+    resumeBehavior: 'resolve' | 'reject' = 'resolve';
+    resume(): Promise<void> {
+      this.resumeCalls++;
+      if (this.resumeBehavior === 'reject') return Promise.reject(new Error('not allowed'));
+      return Promise.resolve().then(() => {
+        this.resumeSettled++;
+        this.state = 'running';
+      });
+    }
+    createBuffer(_ch: number, length: number) {
+      const data = new Float32Array(length);
+      return { length, getChannelData: () => data };
+    }
+    createBufferSource() {
+      const s = new FakeSource();
+      this.sources.push(s);
+      return s;
+    }
+    createGain() {
+      return {
+        gain: { setValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} },
+        connect: () => {},
+        disconnect: () => {},
+      };
+    }
+  }
+  return {
+    ctx: new FakeCtx(),
+    releases: 0,
+    suppress: vi.fn(),
+    FakeCtx,
+  };
+});
+
+vi.mock('../src/audio/context', () => ({
+  acquireAudioContext: () => ({
+    context: h.ctx,
+    setPaused: () => {},
+    release: () => {
+      h.releases++;
+    },
+  }),
+}));
+vi.mock('../src/audio/audioEngine', () => ({
+  sharedAudioEngine: { suppressFor: h.suppress },
+}));
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+describe('playGuitarString и приостановленный контекст (#123)', () => {
+  const setup = (state: string) => {
+    h.ctx = new h.FakeCtx();
+    h.ctx.state = state;
+    h.releases = 0;
+    h.suppress.mockClear();
+  };
+
+  it('на работающем контексте нота стартует сразу и глушит микрофон', async () => {
+    setup('running');
+    const { playGuitarString } = await import('../src/audio/synth');
+    const ms = playGuitarString(110, 0.5, 0.6, 200);
+    expect(ms).toBe(700);
+    expect(h.ctx.sources[0].started).toBe(1);
+    expect(h.suppress).toHaveBeenCalledWith(700);
+  });
+
+  it("'interrupted' (iOS после звонка/Siri): нота стартует только после resume", async () => {
+    setup('interrupted');
+    const { playGuitarString } = await import('../src/audio/synth');
+    playGuitarString(110, 0.5, 0.6, 200);
+    // До возобновления контекста ноту планировать нельзя: на приостановленном
+    // контексте currentTime стоит, и ноты играют «гором» при первом клике.
+    expect(h.ctx.sources[0].started).toBe(0);
+    expect(h.suppress).not.toHaveBeenCalled();
+    await flush();
+    expect(h.ctx.resumeCalls).toBe(1);
+    expect(h.ctx.sources[0].started).toBe(1);
+    expect(h.suppress).toHaveBeenCalledWith(700);
+  });
+
+  it('отказ resume(): нота отменена, микрофон не заглушён, ноль возвращён', async () => {
+    setup('suspended');
+    h.ctx.resumeBehavior = 'reject';
+    const { playGuitarString } = await import('../src/audio/synth');
+    const ms = playGuitarString(110, 0.5, 0.6, 200);
+    await flush();
+    expect(ms).toBe(0);
+    expect(h.ctx.sources[0].started).toBe(0);
+    expect(h.ctx.sources[0].disconnected).toBe(true);
+    expect(h.suppress).not.toHaveBeenCalled();
+    expect(h.releases).toBe(1);
+  });
+
+  it('серия нот на приостановленном контексте не копится: стартует только последняя', async () => {
+    setup('suspended');
+    const { playGuitarString } = await import('../src/audio/synth');
+    playGuitarString(110, 0.5);
+    playGuitarString(220, 0.5);
+    playGuitarString(330, 0.5);
+    await flush();
+    const started = h.ctx.sources.map((s) => s.started);
+    expect(started).toEqual([0, 0, 1]);
+    expect(h.suppress).toHaveBeenCalledTimes(1);
+    // отказавшие/отменённые ноты освобождают свои путёвки контекста
+    expect(h.releases).toBe(2);
   });
 });

@@ -9,6 +9,12 @@ import { acquireAudioContext, type AudioContextLease } from './context';
 const SELF_PLAY_TAIL_MS = 400;
 
 /**
+ * Отмена ноты, ожидающей возобновления контекста (см. playGuitarString).
+ * Храним ровно одну: новые нажатия не должны копить отложенные ноты (#123).
+ */
+let cancelPending: (() => void) | null = null;
+
+/**
  * Рендер щипка струны алгоритмом Karplus-Strong с дробной задержкой.
  *
  * Чистая функция: не трогает Web Audio, поэтому её высоту можно измерить
@@ -64,7 +70,9 @@ export function renderPluckedString(
 
 /**
  * Синтез щипка струны алгоритмом Karplus-Strong.
- * Возвращает длительность подавления микрофона в мс (0 при ошибке воспроизведения).
+ * Возвращает длительность подавления микрофона в мс (0 при ошибке или когда
+ * нота отложена до успешного resume контекста — микрофон тогда глушится при
+ * фактическом старте).
  */
 export function playGuitarString(
   freq: number,
@@ -76,6 +84,11 @@ export function playGuitarString(
   try {
     lease = acquireAudioContext();
     const { context: ctx, release } = lease;
+
+    // Прежняя нота, ожидающая resume, отменяется: при возобновлении контекста
+    // несколько накопленных нот ударили бы разом на currentTime === 0 (#123).
+    cancelPending?.();
+
     const rendered = renderPluckedString(freq, ctx.sampleRate, durationSec);
 
     const buffer = ctx.createBuffer(1, rendered.length, ctx.sampleRate);
@@ -91,18 +104,37 @@ export function playGuitarString(
     source.connect(gainNode);
     gainNode.connect(ctx.destination);
 
-    source.onended = release;
-    if (ctx.state !== 'running') {
-      ctx.resume().catch(() => {
-        source.disconnect();
-        release();
-      });
-    }
-    source.start();
-    // Микрофон услышит этот звук — на время воспроизведения анализ выключаем.
     const suppressMs = Math.round(durationSec * 1000 + tailMs);
-    sharedAudioEngine.suppressFor(suppressMs);
-    return suppressMs;
+    let settled = false;
+    const startNote = () => {
+      if (settled || ctx.state !== 'running') return;
+      settled = true;
+      if (cancelPending === abortNote) cancelPending = null;
+      source.onended = release;
+      source.start();
+      // Микрофон услышит этот звук — на время воспроизведения анализ выключаем.
+      sharedAudioEngine.suppressFor(suppressMs);
+    };
+    const abortNote = () => {
+      if (settled) return;
+      settled = true;
+      if (cancelPending === abortNote) cancelPending = null;
+      source.onended = null;
+      source.disconnect();
+      release();
+    };
+
+    if (ctx.state === 'running') {
+      startNote();
+      return suppressMs;
+    }
+
+    // 'suspended' и 'interrupted' (после звонка/Siri/фона на iOS): стартуем
+    // только после успешного resume. Отказ (например, автозапуск вне жеста)
+    // не уходит в unhandled rejection — нота отменяется, микрофон не глушится (#123).
+    cancelPending = abortNote;
+    ctx.resume().then(startNote, abortNote);
+    return 0;
   } catch (e) {
     lease?.release();
     console.warn('Synth audio play error:', e);
