@@ -33,6 +33,16 @@ no is_safe_port '22; touch pwned'
 no is_safe_port $'22\n22'
 no is_safe_port ''
 
+# --- Ответ об одноразовом каталоге: ровно одна строка фиксированного шаблона (ревью #145) ---
+ok is_deploy_tmp_dir /tmp/guitar-tuner-deploy.AbC123
+no is_deploy_tmp_dir /srv/www                              # корректный абсолютный путь — не наш шаблон
+no is_deploy_tmp_dir /tmp/guitar-tuner-deploy.AbC12        # mktemp даёт ровно шесть символов
+no is_deploy_tmp_dir /tmp/guitar-tuner-deploy.AbC1234
+no is_deploy_tmp_dir /tmp/guitar-tuner-deploy.AbC123/
+no is_deploy_tmp_dir $'/tmp/guitar-tuner-deploy.AbC123\nlogin banner'
+no is_deploy_tmp_dir '/tmp/guitar-tuner-deploy.AbC123 ; rm -rf /'
+no is_deploy_tmp_dir ''
+
 # --- Кавычки: значение доезжает до удалённой оболочки целым и не исполняется ---
 quoted="$(sh_quote "$payload")"
 restored="$(bash -c "v=$quoted; printf %s \"\$v\"")"

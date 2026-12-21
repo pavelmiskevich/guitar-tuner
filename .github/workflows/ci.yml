@@ -31,6 +31,7 @@ jobs:
         run: |
           bash tests/deploy/rollback.sh
           bash tests/deploy/injection.sh
+          bash tests/deploy/deploy-cleanup.sh
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -236,55 +237,7 @@ jobs:
 
       - name: Выкладка и проверка сайтов
         if: steps.config.outputs.ready == 'true'
-        run: |
-          set -euo pipefail
-          source scripts/deploy/validate.sh
-          port="${DEPLOY_PORT:-22}"
-          if ! is_safe_port "$port"; then
-            echo "::error::DEPLOY_PORT должен быть целым числом"
-            exit 1
-          fi
-          release="$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}"
-          ssh_opts=(-i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20)
-
-          test -s dist/index.html
-          tar -czf dist.tar.gz -C dist .
-
-          sha="$(sha256sum dist.tar.gz | cut -d' ' -f1)"
-
-          # «--» перед хостом: значение из секрета не должно разыменовываться
-          # ssh как опция вида -o… (#118).
-          remote_dir=""
-          cleanup_remote_dir() {
-            [[ -n $remote_dir ]] || return 0
-            ssh "${ssh_opts[@]}" -p "$port" -- "$DEPLOY_USER@$DEPLOY_HOST" \
-              "rm -rf -- $(sh_quote "$remote_dir")" >/dev/null 2>&1 || true
-          }
-          # При успехе remote-release.sh удаляет одноразовый каталог сам; trap
-          # подстраховывает отказ на последующих шагах, иначе на сервере
-          # остались бы архив сборки и каталог 0700 (#118).
-          trap cleanup_remote_dir EXIT
-
-          # Архив кладётся не в общий /tmp под предсказуемым именем, а в
-          # одноразовый каталог с правами 0700: на сервере его распаковывают
-          # с повышенными правами, и подменить файл не должен иметь возможности
-          # никто, кроме пользователя выкладки. Контрольная сумма сверяется
-          # перед распаковкой.
-          remote_dir="$(ssh "${ssh_opts[@]}" -p "$port" -- "$DEPLOY_USER@$DEPLOY_HOST" \
-            'umask 077 && d="$(mktemp -d)" && cat > "$d/dist.tar.gz" && printf %s "$d"' < dist.tar.gz)"
-          if ! is_safe_remote_path "$remote_dir"; then
-            echo "::error::сервер вернул неожиданный путь временного каталога"
-            exit 1
-          fi
-
-          # Ответ сервера и значения из окружения уходят в удалённую команду
-          # только после проверки всей строки и кавычек sh_quote (#118).
-          previous="$(ssh "${ssh_opts[@]}" -p "$port" -- "$DEPLOY_USER@$DEPLOY_HOST" \
-            "bash -s -- $(sh_quote "$DEPLOY_PATH") $(sh_quote "$remote_dir/dist.tar.gz") $(sh_quote "$release") 5 $(sh_quote "$sha")" < scripts/deploy/remote-release.sh)"
-          echo "Выпуск «$release» выложен" >> "$GITHUB_STEP_SUMMARY"
-
-          bash scripts/deploy/verify-release.sh "$release" "$previous" \
-            "${ssh_opts[@]}" -p "$port" -- "$DEPLOY_USER@$DEPLOY_HOST"
+        run: bash scripts/deploy/deploy-release.sh
 
       - name: Удаление ключа
         if: always()
