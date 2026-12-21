@@ -232,6 +232,39 @@ describe('Сбой обновления воркера (#119)', () => {
     expect(servedPage.ok).toBe(true);
     expect(servedPage.headers.get('content-type')).toContain('text/html');
   });
+  it('повторная установка той же сборки переиспользует готовый кэш: сбой бережёт хранилище и офлайн (#119, ревью #150)', async () => {
+    // Сценарий ревью #150: тот же шаблон и тот же хэш сборки → то же имя
+    // кэша. Прежний код при повторной установке перечитывал весь набор, и
+    // первый сетевой сбой удалял хранилище, на котором работал действующий
+    // воркер, — страница теряла офлайн-доступ.
+    const precache = ['index.html', 'assets/app-hash.js'];
+    const stores = new Map<string, Map<string, FakeResponse>>();
+    const working = loadSw(precache, { '/index.html': html(), '/assets/app-hash.js': script() }, { stores });
+    expect((await working.install()).map((r) => r.status)).toEqual(['fulfilled']);
+
+    const reinstall = loadSw(
+      precache,
+      { '/index.html': html(), '/assets/app-hash.js': new TypeError('404') },
+      { stores },
+    );
+
+    const results = await reinstall.install();
+
+    // Готовый кэш переиспользуется как есть: сеть не трогается, установка
+    // завершается, а не срывается на 404.
+    expect(results.map((r) => r.status)).toEqual(['fulfilled']);
+    expect(reinstall.fetchMock).not.toHaveBeenCalled();
+    // И ничего не удалено: хранилище действующего воркера на месте.
+    const cached = [...stores.values()].flatMap((entries) => [...entries.keys()]);
+    expect(cached).toEqual(expect.arrayContaining([`${ORIGIN}/index.html`, `${ORIGIN}/assets/app-hash.js`]));
+
+    // Действующий воркер в офлайне продолжает отдавать свою страницу.
+    const active = loadSw(precache, {}, { stores });
+    active.fetchMock.mockRejectedValue(new TypeError('off line'));
+    const served = (await active.navigate('/')) as Response;
+    expect(served.ok).toBe(true);
+    expect(served.headers.get('content-type')).toContain('text/html');
+  });
 });
 
 describe('Навигационные запросы (#119)', () => {

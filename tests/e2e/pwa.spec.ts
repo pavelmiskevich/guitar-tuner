@@ -46,6 +46,118 @@ test.describe('PWA', () => {
     await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   }
 
+  /**
+   * Страницный наблюдатель цикла «та же сборка под другим URL» (#119, ревью
+   * #150). Итог пишется в sessionStorage: он переживает перезагрузку вкладки,
+   * которую приложение делает при смене контроллера. Наблюдатель не зависит от
+   * того, когда разрешается register(): ловится и ранняя резолюция (statechange
+   * на installing), и поздняя (active — уже новый воркер), и срыв установки
+   * (промиc отклонён → воркер стал redundant).
+   */
+  const swRegisterRecord = async (url: string) => {
+    const mark = (value: string) => sessionStorage.setItem('sw-cycle', value);
+    mark('pending');
+    const isThis = (u?: string | null) => !!u && new URL(u).search === '?update';
+    let reg: ServiceWorkerRegistration;
+    try {
+      reg = await navigator.serviceWorker.register(url);
+    } catch {
+      mark('redundant');
+      return;
+    }
+    const worker = [reg.installing, reg.waiting].find((w) => w && isThis(w.scriptURL));
+    if (worker) {
+      worker.addEventListener('statechange', () => {
+        if (worker.state === 'activated') mark('activated');
+        else if (worker.state === 'redundant') mark('redundant');
+      });
+      if (worker.state === 'activated') mark('activated');
+      else if (worker.state === 'redundant') mark('redundant');
+      return;
+    }
+    if (reg.active && isThis(reg.active.scriptURL)) mark('activated');
+    else if (reg.waiting && isThis(reg.waiting.scriptURL)) mark('waiting');
+    else mark('noop'); // браузер счёл версию той же: цикл не начинался
+  };
+
+  /**
+   * Цикл «та же сборка под другим URL» финализирован для теста со срывом
+   * установки (#119, ревью #150): наблюдатель swRegisterRecord записал в
+   * sessionStorage терминальное состояние нового воркера — оно переживает
+   * перезагрузку вкладки от смены контроллера. «redundant» наступает уже
+   * после отклонения waitUntil установки, то есть и после возможной уборки
+   * кэша; «activated» — когда новый воркер стал контроллером. Дальше —
+   * конечное состояние приложения: контроллер активен, страница загружена,
+   * установка/активация ничего не ждут. Функция сериализуется в страницу
+   * целиком и потому самодостаточна; pathname сверяется без запроса — query
+   * в pathname не входит, а после цикла приложение перерегистрирует ./sw.js.
+   */
+  const swCycleFinished = async () => {
+    const marker = sessionStorage.getItem('sw-cycle');
+    if (marker !== 'activated' && marker !== 'redundant') return false;
+    const controller = navigator.serviceWorker.controller;
+    if (!controller || controller.state !== 'activated' || document.readyState !== 'complete') return false;
+    if (new URL(controller.scriptURL).pathname !== new URL('./sw.js', location.href).pathname) return false;
+    const reg = await navigator.serviceWorker.getRegistration();
+    return !!reg && !reg.installing && !reg.waiting;
+  };
+
+  /**
+   * Уборка активированного воркера завершилась (#119, ревью #150): удалять
+   * свои старые кэши воркеру больше нечего — это монотонный признак, дальше
+   * набор кэшей только стабилен. Ждать «переходящего» контроллера нельзя:
+   * приложение перезагружает вкладку при смене контроля, и чтение кэшей в
+   * промежуток между активацией и уборкой ловило ещё не удалённые кэши.
+   */
+  const swCleanupFinished = async () => {
+    const controller = navigator.serviceWorker.controller;
+    if (!controller || controller.state !== 'activated' || document.readyState !== 'complete') return false;
+    if (new URL(controller.scriptURL).pathname !== new URL('./sw.js', location.href).pathname) return false;
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg || reg.installing || reg.waiting) return false;
+    const keys = await caches.keys();
+    return ['night-rehearsal-v2', 'gt-precache-000000000000', 'gt-precache:%2F:000000000000'].every(
+      (name) => !keys.includes(name),
+    );
+  };
+
+  /**
+   * Читает состояние, перезапуская попытку, если перезагрузка приложения от
+   * смены контроллера убила контекст посреди вызова (#119, ревью #150).
+   */
+  async function evaluateStable<T>(page: import('@playwright/test').Page, fn: () => Promise<T> | T): Promise<T> {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        return await page.evaluate(fn);
+      } catch (error) {
+        if (!String(error).includes('Execution context was destroyed')) throw error;
+        await page.waitForLoadState('load');
+      }
+    }
+    return page.evaluate(fn);
+  }
+
+  /**
+   * Ждёт истинности страничного предиката, опрашивая его из Node (#119, ревью
+   * #150). page.waitForFunction здесь непригоден: async-предикат разрешается
+   * им мгновенно (Promise истинен для опроса), а предикат обязан быть
+   * асинхронным — getRegistration и caches.keys возвращают промисы.
+   */
+  async function waitForInPage(page: import('@playwright/test').Page, fn: () => Promise<boolean>) {
+    await expect
+      .poll(
+        async () => {
+          try {
+            return (await evaluateStable(page, fn)) ? 'готово' : 'ждём';
+          } catch {
+            return 'ждём'; // страница пересоздаётся во время навигации
+          }
+        },
+        { timeout: 30_000 },
+      )
+      .toBe('готово');
+  }
+
   test('открывается офлайн сразу после первого визита (#9)', { tag: '@sw-offline' }, async ({ page, context }) => {
     // Без прогревочной перезагрузки: раньше офлайн работал, только если до
     // отключения сети страницу открывали второй раз, и тест это маскировал.
@@ -105,6 +217,44 @@ test.describe('PWA', () => {
     expect(result).toBe('сетевая ошибка');
   });
 
+  // Без стража консоли: 404 на файл сборки и сорванная установка пишут в неё —
+  // это смоделированная ситуация теста, а не дефект страницы.
+  rawTest('сбой повторной регистрации той же сборки сохраняет кэш действующего воркера (#119, ревью #150)', { tag: '@sw-offline' }, async ({ page, context }) => {
+    await page.goto('/');
+    await waitForServiceWorker(page);
+
+    // Сценарий ревью #150: тот же sw.js регистрируется под другим URL, и
+    // сервер отвечает 404 на JS сборки. Прежний код при сорванной установке
+    // удалял кэш с тем же именем — хранилище действующего воркера. Маршрут
+    // перехватывает эти запросы в Chromium (там воркерные fetch-ы routed);
+    // в браузерах без перехвата воркерных запросов тест остаётся зелёным —
+    // сигнальную нагрузку несёт Chromium, как и в сценарии ревьюера.
+    const failingAssets = /\/assets\/.*\.js$/;
+    await context.route(failingAssets, (route) => route.fulfill({ status: 404, body: 'нет файла' }));
+    await page.evaluate(swRegisterRecord, '/sw.js?update');
+
+    await waitForInPage(page, swCycleFinished);
+    await context.unroute(failingAssets);
+
+    const cachedIndex = await evaluateStable(page, async () => {
+      const key = (await caches.keys()).find((name) => name.startsWith('gt-precache:%2F:'));
+      if (!key) return null;
+      const response = await (await caches.open(key)).match('/index.html', { ignoreVary: true });
+      return response ? 'есть' : null;
+    });
+    expect(cachedIndex, 'сбой перерегистрации удалил кэш действующего воркера').toBe('есть');
+
+    // И страница по-прежнему открывается офлайн. Открываем её заново в новой
+    // вкладке: приложение после смены контроллера может перезагружать первую,
+    // и reload первой вкладки ловил гонку с той перезагрузкой.
+    await context.setOffline(true);
+    const fresh = await context.newPage();
+    await fresh.goto('/');
+    await expect(fresh.getByTestId('header-subtitle')).toBeVisible();
+    await fresh.close();
+    await context.setOffline(false);
+  });
+
   test('при обновлении удаляет старые кэши своей области и сохраняет соседние (#81)', async ({ page }) => {
     await page.goto('/');
     await waitForServiceWorker(page);
@@ -130,12 +280,13 @@ test.describe('PWA', () => {
       // Смена URL запускает установку и активацию даже с той же сборкой.
       await navigator.serviceWorker.register('/sw.js?update');
     });
-    await page.waitForFunction(() => {
-      const controller = navigator.serviceWorker.controller;
-      return controller?.scriptURL.endsWith('/sw.js?update') && controller.state === 'activated';
-    });
+    // Активация нового воркера делает уборку, затем приложение перезагружает
+    // вкладку и перерегистрирует ./sw.js: ждём устойчивого конечного состояния
+    // — своих старых кэшей в наборе больше нет, перезагрузки контекст не теряет
+    // (#119, ревью #150).
+    await waitForInPage(page, swCleanupFinished);
 
-    const { keys, current, cached, foreignLesson, neighborPage, legacyNeighborPage, sharedPage } = await page.evaluate(async () => {
+    const { keys, current, cached, foreignLesson, neighborPage, legacyNeighborPage, sharedPage } = await evaluateStable(page, async () => {
       const keys = await caches.keys();
       const current = keys.filter((key) => key.startsWith('gt-precache:%2F:'));
       const cached = current.length === 1
@@ -162,7 +313,8 @@ test.describe('PWA', () => {
     expect(keys).not.toContain('gt-precache-000000000000');
     expect(keys).not.toContain('gt-precache:%2F:000000000000');
     expect(current).toHaveLength(1);
-    expect(current[0]).toMatch(/^gt-precache:%2F:[0-9a-f]{12}$/);
+    // Имя кэша: префикс области, хэш сборки и через «+t» хэш шаблона (#119).
+    expect(current[0]).toMatch(/^gt-precache:%2F:[0-9a-f]{12}\+t[0-9a-f]{12}$/);
     expect(cached).toContain('/index.html');
     expect(cached).toContain('/manifest.json');
     expect(cached.some((p) => /^\/assets\/index-.+\.js$/.test(p))).toBe(true);

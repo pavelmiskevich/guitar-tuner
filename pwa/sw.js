@@ -43,6 +43,15 @@ self.addEventListener('install', (event) => {
 
 async function precacheAll() {
   const cache = await caches.open(CACHE_NAME);
+  // Повторная установка той же сборки (то же имя кэша = те же хэши сборки и
+  // шаблона): если весь набор уже в хранилище, переиспользуем его как есть —
+  // без сети, записей и удаления. Иначе первый сбой сети или 404 уходит в
+  // catch ниже и удаляет кэш, с которого работает действующий воркер, —
+  // страница теряет офлайн (#119, ревью #150).
+  if (PRECACHE.length) {
+    const stored = new Set((await cache.keys()).map((request) => request.url));
+    if (PRECACHE.every((path) => stored.has(toUrl(path)))) return;
+  }
   try {
     await Promise.all(
       PRECACHE.map(async (path) => {
