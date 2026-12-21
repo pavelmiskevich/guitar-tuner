@@ -108,8 +108,8 @@ export class PitchDetector {
     this.acf = new Float64Array(len);
   }
 
-  /** Энергия сигнала на заданной частоте (алгоритм Гёрцеля с окном Ханна). */
-  private goertzelEnergy(buffer: Float32Array, len: number, freq: number): number {
+  /** Энергия сигнала на заданной частоте (Гёрцель, по умолчанию с окном Ханна). */
+  private goertzelEnergy(buffer: Float32Array, len: number, freq: number, useHann = true): number {
     if (freq <= 0 || freq >= this.sampleRate * 0.45) return 0;
     const omega = (2 * Math.PI * freq) / this.sampleRate;
     const coeff = 2 * Math.cos(omega);
@@ -117,7 +117,7 @@ export class PitchDetector {
     let s1 = 0;
     let s2 = 0;
     for (let i = 0; i < len; i++) {
-      const s0 = buffer[i] * win[i] + coeff * s1 - s2;
+      const s0 = buffer[i] * (useHann ? win[i] : 1) + coeff * s1 - s2;
       s2 = s1;
       s1 = s0;
     }
@@ -268,6 +268,34 @@ export class PitchDetector {
   }
 
   /**
+   * На B0 в кадре всего 2–3 периода. В окне Ханна сильная вторая гармоника
+   * искажает соседние отсчёты спектра вокруг слабой первой (#113).
+   * На целом числе периодов синусоиды f0 и 2·f0 ортогональны без окна.
+   */
+  private hasWeakFundamental(len: number, maxTau: number, tau: number, gain: number): boolean {
+    // Близкий гул тоже даёт энергию на f0. При удвоении периода сигнал
+    // должен повторяться: остаток 1 − NSDF мал относительно прироста.
+    // Сравниваем по вершине параболы, чтобы дробная задержка не портила
+    // оценку слабого тона между двумя отсчётами.
+    const peak = this.nsdfBuffer[tau];
+    const left = this.nsdfBuffer[tau - 1];
+    const right = this.nsdfBuffer[tau + 1];
+    const refinedPeak = peak + (right - left) ** 2 / (8 * (2 * peak - left - right));
+    // Вычитаем из 1 − NSDF вклад разницы громкости двух окон из computeNSDF:
+    // затухание само по себе не меняет форму волны.
+    const window = len - maxTau - 1;
+    const head = this.squarePrefix[window];
+    const shifted = this.squarePrefix[tau + window] - this.squarePrefix[tau];
+    const levelLoss = (Math.sqrt(head) - Math.sqrt(shifted)) ** 2 / (head + shifted);
+    if (1 - refinedPeak - levelLoss > 0.002 * gain) return false;
+
+    const count = Math.floor(len / tau) * tau;
+    const energy = this.goertzelEnergy(this.preprocessed, count, this.sampleRate / tau, false);
+    // Доля мощности f0: требуем хотя бы 2,5% по амплитуде.
+    return 2 * energy >= 0.025 ** 2 * count * this.squarePrefix[count];
+  }
+
+  /**
    * Поиск пиков NSDF выше порога с параболической интерполяцией
    */
   public detectPitch(buffer: Float32Array, options: DetectPitchOptions = {}): PitchEstimate {
@@ -368,9 +396,7 @@ export class PitchDetector {
     // Двусторонняя октавная защита со спектральной проверкой (#116):
     // 1. Октава ВНИЗ: при затухании басовых струн (E2 → 164.8 Гц, A2 → 220 Гц)
     //    2-я/4-я гармоника часто сильнее основного тона; понижаем только при
-    //    приросте NSDF ≥ 0.02 и наличии нечётных гармоник (для баса ≤ 135 Гц
-    //    допускается острый локальный пик на самой fLo, так как 3·fLo/5·fLo у A2
-    //    затухают раньше).
+    //    приросте NSDF и спектральном подтверждении нижнего тона.
     let movedDown = false;
     for (let step = 0; step < 2; step++) {
       const expectedTau = chosenTau * 2;
@@ -380,11 +406,14 @@ export class PitchDetector {
 
       const bestVal = this.nsdfBuffer[candTau];
       const fLo = this.sampleRate / candTau;
-      if (
-        bestVal >= 0.82 &&
-        bestVal - this.nsdfBuffer[chosenTau] >= 0.012 &&
-        this.hasOddHarmonicSupport(len, fLo, fLo <= 155)
-      ) {
+      const gain = bestVal - this.nsdfBuffer[chosenTau];
+      const supported = bestVal >= 0.82 && gain >= 0.012 &&
+        this.hasOddHarmonicSupport(len, fLo, fLo <= 155);
+      // При амплитуде f0 около 3% прирост NSDF составляет всего ~0,002.
+      // Снижаем порог только на первой октаве почти периодичного баса.
+      const weakBass = !supported && step === 0 && fLo <= 120 &&
+        bestVal >= 0.995 && gain >= 0.0012 && this.hasWeakFundamental(len, maxTau, candTau, gain);
+      if (supported || weakBass) {
         chosenTau = candTau;
         movedDown = true;
         continue;
