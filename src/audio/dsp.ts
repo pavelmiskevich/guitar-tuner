@@ -207,10 +207,10 @@ export class PitchDetector {
   }
 
   /** Сильнейший пик NSDF в окрестности ожидаемой задержки (±3%, но не менее 2 отсчётов). */
-  private findPeakNear(expectedTau: number): number {
+  private findPeakNear(expectedTau: number, localPeakLimit?: number): number {
     const tol = Math.max(2, Math.round(expectedTau * 0.03));
     let bestTau = -1;
-    let bestVal = -Infinity;
+    let bestVal = 0;
     for (let i = 0; i < this.peakCount; i++) {
       const tau = this.peakTaus[i];
       if (Math.abs(tau - expectedTau) <= tol) {
@@ -219,6 +219,20 @@ export class PitchDetector {
           bestVal = val;
           bestTau = tau;
         }
+      }
+    }
+    if (bestTau !== -1 || localPeakLimit === undefined) return bestTau;
+
+    // При расщеплении вершины ключевой пик области может выйти за допуск
+    // (#144). Только для проверки нижней октавы ищем оставшийся локальный
+    // пик внутри допуска. Не принимаем оборванный подъём у maxTau (#121).
+    const nsdf = this.nsdfBuffer;
+    const end = Math.min(expectedTau + tol, localPeakLimit - 1);
+    for (let tau = expectedTau - tol; tau <= end; tau++) {
+      const val = nsdf[tau];
+      if (val > bestVal && val > nsdf[tau - 1] && val >= nsdf[tau + 1]) {
+        bestTau = tau;
+        bestVal = val;
       }
     }
     return bestTau;
@@ -361,7 +375,7 @@ export class PitchDetector {
     for (let step = 0; step < 2; step++) {
       const expectedTau = chosenTau * 2;
       if (expectedTau >= maxTau) break;
-      const candTau = this.findPeakNear(expectedTau);
+      const candTau = this.findPeakNear(expectedTau, maxTau);
       if (candTau === -1) break;
 
       const bestVal = this.nsdfBuffer[candTau];
