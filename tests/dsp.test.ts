@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { PitchDetector, TUNER_MIN_RMS_DB } from '../src/audio/dsp';
 import { calculateCents } from '../src/domain/notes';
+import { DEFAULT_TUNING, pitchSearchRange, TUNING_PRESETS } from '../src/domain/tunings';
 
 /**
  * Генерация синтетического синусоидального буфера заданной частоты
@@ -286,6 +287,51 @@ describe('PitchDetector (McLeod NSDF Algorithm)', () => {
         const label = `кадр ${frame}, амплитуда ${scale}, получено ${frequency.toFixed(2)} Гц`;
         expect(frequency, label).toBeGreaterThan(0);
         expect(Math.abs(calculateCents(frequency, f0)), label).toBeLessThan(40);
+      }
+    }
+  });
+
+  for (const [note, f0, preset] of [
+    ['E2', 82.1, DEFAULT_TUNING], ['A2', 109.8, DEFAULT_TUNING],
+    ['E1', 41.203, TUNING_PRESETS.find(t => t.id === 'bass-4')!],
+    ['B0', 30.868, TUNING_PRESETS.find(t => t.id === 'bass-5')!],
+  ] as const) {
+    it.each([44100, 48000])(`держит тихую ${note} три секунды при доминирующей второй гармонике, %i Гц (#113)`, rate => {
+      const bassDetector = new PitchDetector(rate, bufferSize);
+      const options = { ...pitchSearchRange(preset, 440), minRmsDb: TUNER_MIN_RMS_DB };
+      const buffer = new Float32Array(bufferSize);
+      // Уже на атаке микрофон ослабил низы. За 3 с амплитуда основного
+      // тона падает с 25% до 3% от второй гармоники, уровень — до −84 dBFS.
+      for (let frame = 0; frame < 90; frame++) {
+        for (let i = 0; i < bufferSize; i++) {
+          const time = frame / 30 + i / rate;
+          const x = 2 * Math.PI * f0 * time;
+          const fundamental = 0.25 * (0.03 / 0.25) ** (time / 3);
+          const scale = 0.00022 * 0.41 ** (time / 3);
+          buffer[i] = scale * (fundamental * Math.sin(x) + Math.sin(2 * x) + 0.01 * Math.sin(3 * x));
+        }
+        const { frequency } = bassDetector.detectPitch(buffer, options);
+        const label = `кадр ${frame}, получено ${frequency.toFixed(2)} Гц`;
+        expect(frequency, label).toBeGreaterThan(0);
+        expect(Math.abs(calculateCents(frequency, f0)), label).toBeLessThan(1);
+      }
+
+      // Без следов основного тона настоящую верхнюю ноту не понижаем.
+      const upper = generateSineBuffer(2 * f0, rate, bufferSize, 0.0001);
+      expect(bassDetector.detectPitch(upper, options).frequency).toBeCloseTo(2 * f0, 2);
+    });
+  }
+
+  it('не понижает ноту на октаву из-за слабого гула рядом с половинной частотой (#113)', () => {
+    for (const [f0, hum, level] of [[82.406, 50, 0.07], [110, 50, 0.05], [110, 60, 0.05], [196, 100, 0.04]]) {
+      for (const rate of [44100, 48000]) {
+        const input = new Float32Array(bufferSize);
+        for (let i = 0; i < bufferSize; i++) {
+          const t = 2 * Math.PI * i / rate;
+          input[i] = 0.00018 * (Math.sin(f0 * t) + level * Math.sin(hum * t));
+        }
+        const { frequency } = new PitchDetector(rate).detectPitch(input, { minRmsDb: TUNER_MIN_RMS_DB });
+        expect(Math.abs(frequency - f0), `${f0} Гц + гул ${hum} Гц при ${rate} Гц`).toBeLessThan(0.5);
       }
     }
   });
