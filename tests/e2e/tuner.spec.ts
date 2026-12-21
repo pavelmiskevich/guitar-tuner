@@ -138,6 +138,49 @@ test.describe('тюнер', () => {
     await expect(page.getByTestId('tuner-target')).toContainText('196.0 Гц');
   });
 
+  for (const [note, tuning, next] of [
+    ['E2', null, 'A2'], ['A2', null, 'B3'],
+    ['E1', 'bass-4', 'A1'], ['B0', 'bass-5', 'E1'],
+  ] as const) {
+    test(`долгий октавный хвост ${note} не меняет цель и не мешает переходу на ${next} (#113)`, async ({ page }) => {
+      if (tuning) await page.getByTestId('tuning-select').selectOption(tuning);
+      const f0 = noteFrequency(note);
+      const target = page.getByTestId('tuner-target');
+      const action = page.getByTestId('tuner-action');
+      await startMic(page);
+      await page.evaluate(f => window.__fakeMic.setFrequency(f), f0);
+      await expect(target).toContainText(f0.toFixed(1));
+      await expect(action).toContainText('В СТРОЕ');
+
+      // Остались только чётные гармоники. Держим сигнал дольше двух
+      // интервалов затухания индикации (2 × 1200 мс).
+      await page.evaluate(f => {
+        window.__fakeMic.setFrequency(2 * f);
+        window.__fakeMic.setLevel(-78);
+      }, f0);
+      await page.waitForTimeout(2600);
+      expect(await target.innerText()).toContain(f0.toFixed(1));
+      await expect(action).toContainText('Сыграйте струну');
+
+      const nextHz = noteFrequency(next);
+      await page.evaluate(f => window.__fakeMic.setFrequency(f), nextHz);
+      await expect(target).toContainText(nextHz.toFixed(1));
+      await expect(action).toContainText('В СТРОЕ');
+    });
+  }
+
+  test('после тишины принимает самостоятельный флажолет E3 на октаву выше E2 (#113)', async ({ page }) => {
+    await startMic(page);
+    await page.evaluate(f => window.__fakeMic.setFrequency(f), noteFrequency('E2'));
+    const action = page.getByTestId('tuner-action');
+    await expect(action).toContainText('В СТРОЕ');
+    await page.evaluate(() => window.__fakeMic.silence());
+    await expect(action).toContainText('Сыграйте струну');
+
+    await page.evaluate(f => window.__fakeMic.setFrequency(f), noteFrequency('E3'));
+    await expect(page.getByTestId('tuner-measured')).toContainText('164.8 Гц');
+  });
+
   test('в авторежиме октавный хвост A2 (220 Гц) не сбрасывает шкалу на G3/B3 (#116)', async ({ page }) => {
     await startMic(page);
     await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('A2'));

@@ -45,6 +45,7 @@ import {
  * Вместе с удержанием (IN_TUNE_HOLD_MS) даёт прежние ~1.2 с от входа в допуск.
  */
 const AUTO_ADVANCE_AFTER_STABLE_MS = 800;
+const SOUND_DECAY_MS = 1200;
 /** Как часто скринридер может зачитывать показания тюнера. */
 const TUNER_ANNOUNCE_INTERVAL_MS = 1500;
 /** Верхняя граница шкалы VU-метра, dBFS (пол — порог тишины тюнера). */
@@ -185,6 +186,7 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
   // Подписка на глобальный AudioEngine
   useEffect(() => {
     sharedAudioEngine.setMinRmsDb(TUNER_MIN_RMS_DB);
+    let lastSignalAt = -Infinity;
     const unsubscribe = sharedAudioEngine.subscribe((estimate: PitchEstimate) => {
       // Порог в 1 дБ: на глаз шкала не меняется, а ререндеров становится в разы меньше.
       if (Math.abs(estimate.rms - shownLevelDbRef.current) >= 1) {
@@ -201,13 +203,11 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       const scheduleSoundDecay = () => {
         if (!soundDecayTimerRef.current) {
           soundDecayTimerRef.current = window.setTimeout(() => {
-            activeTrackRef.current = null;
-            lastFreqRef.current = 0;
             setIsSoundActive(false);
             setIsStableTuned(false);
             setHoldProgress(0);
             soundDecayTimerRef.current = null;
-          }, 1200);
+          }, SOUND_DECAY_MS);
         }
       };
 
@@ -226,8 +226,14 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
         autoAdvance: curAutoAdvance
       } = latestConfigRef.current;
 
-      // На хвосте затухания в авторежиме октавный призрак (220 Гц у A2, 123.5 Гц у B3)
-      // не должен перебрасывать тюнер на соседнюю струну и сбрасывать шкалу (#116).
+      // Октавный хвост продлевает звук, но не показание на экране (#113).
+      // После паузы новый щипок оцениваем независимо от прошлой струны.
+      const now = performance.now();
+      if (now - lastSignalAt >= SOUND_DECAY_MS) {
+        activeTrackRef.current = null;
+        lastFreqRef.current = 0;
+      }
+      lastSignalAt = now;
       if (
         curLockedIdx === null &&
         isOctaveGhostOfActive(estimate.frequency, curTuning, curA4, activeTrackRef.current, lastFreqRef.current)
@@ -238,7 +244,6 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
 
       // Фильтр атаки + медиана + плавное сглаживание: пока атака нового щипка не
       // подтверждена двумя согласованными кадрами, не дёргаем стрелку и выбор струны.
-      const now = performance.now();
       const freq = smootherRef.current.push(estimate.frequency, now);
       if (freq === null) return;
 
