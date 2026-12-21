@@ -17,10 +17,14 @@
  */
 
 const BUILD_HASH = '__BUILD_HASH__';
+// Хэш шаблона: правка кода воркера без смены сборки даёт другое имя кэша,
+// поэтому сорванная установка нового воркера удаляет только свой кэш, а не
+// хранилище действующего (#119).
+const TEMPLATE_HASH = '__TEMPLATE_HASH__';
 const PRECACHE = /* __PRECACHE__ */ [];
 
 const CACHE_PREFIX = `gt-precache:${encodeURIComponent(new URL(self.registration.scope).pathname)}:`;
-const CACHE_NAME = `${CACHE_PREFIX}${BUILD_HASH}`;
+const CACHE_NAME = `${CACHE_PREFIX}${BUILD_HASH}+t${TEMPLATE_HASH}`;
 const LEGACY_CACHE_NAME = /^(?:gt-precache-[0-9a-f]{12}|night-rehearsal-v[12])$/;
 /** Сколько ждать сеть при открытии страницы, прежде чем отдать копию из кэша. */
 const NAVIGATION_TIMEOUT_MS = 3000;
@@ -48,8 +52,10 @@ async function precacheAll() {
         // Во время выкладки или отката отсутствующие /assets/* и /fonts/*
         // серверы отдают index.html со статусом 200 (SPA-заглушка). Сохранённая
         // вместо скрипта страница уходит в белый экран и ломает офлайн (#119).
-        const type = response.headers.get('content-type') ?? '';
-        if (!path.endsWith('.html') && type.includes('text/html')) {
+        // Тип выделяем до «;», снимаем пробелы и приводим к нижнему
+        // регистру: серверы вправе ответить «Text/HTML; charset=UTF-8».
+        const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+        if (!path.endsWith('.html') && type === 'text/html') {
           throw new Error(`precache ${path}: сервер ответил страницу вместо файла`);
         }
         await cache.put(request, response);

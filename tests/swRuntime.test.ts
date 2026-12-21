@@ -37,9 +37,15 @@ const OPAQUE_REDIRECT: FakeResponse = {
   },
 };
 
-function loadSw(precache: readonly string[], routes: Record<string, FakeResponse | TypeError>) {
+function loadSw(
+  precache: readonly string[],
+  routes: Record<string, FakeResponse | TypeError>,
+  opts: { stores?: Map<string, Map<string, FakeResponse>>; template?: string } = {},
+) {
   const listeners = new Map<string, (event: never) => void>();
-  const stores = new Map<string, Map<string, FakeResponse>>();
+  // Хранилище кэшей может быть общим для нескольких воркеров: так выглядит
+  // один браузер, где новый воркер обновляется поверх работающего.
+  const stores = opts.stores ?? new Map<string, Map<string, FakeResponse>>();
   const skipWaiting = vi.fn(async () => undefined);
 
   const fetchMock = vi.fn(async (input: string | { url: string }): Promise<FakeResponse> => {
@@ -87,7 +93,7 @@ function loadSw(precache: readonly string[], routes: Record<string, FakeResponse
     delete: async (name: string) => stores.delete(name),
   };
 
-  const source = renderServiceWorker(TEMPLATE, precache, 'aaaaaaaaaaaa');
+  const source = renderServiceWorker(opts.template ?? TEMPLATE, precache, 'aaaaaaaaaaaa');
   new Function('self', 'caches', 'fetch', source)(self, caches, fetchMock);
 
   const waitEvents = (type: string) => {
@@ -96,19 +102,27 @@ function loadSw(precache: readonly string[], routes: Record<string, FakeResponse
     return Promise.allSettled(waits);
   };
 
-  const navigate = (path: string) => {
+  const request = (path: string, mode: string) => {
     let respond: (p: Promise<unknown>) => void = () => {};
     const answered = new Promise<unknown>((resolve) => {
       respond = resolve;
     });
     listeners.get('fetch')?.({
-      request: { url: `${ORIGIN}${path}`, method: 'GET', mode: 'navigate' },
+      request: { url: `${ORIGIN}${path}`, method: 'GET', mode },
       respondWith: respond,
     } as never);
     return answered;
   };
 
-  return { stores, skipWaiting, fetchMock, caches, install: () => waitEvents('install'), navigate };
+  return {
+    stores,
+    skipWaiting,
+    fetchMock,
+    caches,
+    install: () => waitEvents('install'),
+    navigate: (path: string) => request(path, 'navigate'),
+    asset: (path: string) => request(path, 'cors'),
+  };
 }
 
 describe('Установка воркера (#119)', () => {
@@ -165,6 +179,58 @@ describe('Установка воркера (#119)', () => {
     expect(results[0].status).toBe('rejected');
     expect(env.skipWaiting).not.toHaveBeenCalled();
     expect([...env.stores.values()].every((e) => e.size === 0)).toBe(true);
+  });
+
+  it('срывает установку, если MIME-подмена написана в другом регистре: Text/HTML; charset=UTF-8', async () => {
+    // Тот же дефект выкладки, но сервер отдаёт заглушку с «неканоническим»
+    // Content-Type — проверка не должна зависеть от регистра и параметров.
+    const env = loadSw(['index.html', 'assets/app-hash.js'], {
+      '/index.html': html(),
+      '/assets/app-hash.js': new Response('<html>подмена</html>', {
+        headers: { 'content-type': 'Text/HTML; charset=UTF-8' },
+      }),
+    });
+
+    const results = await env.install();
+
+    expect(results[0].status).toBe('rejected');
+    expect(env.skipWaiting).not.toHaveBeenCalled();
+    expect([...env.stores.values()].every((e) => e.size === 0)).toBe(true);
+  });
+});
+
+describe('Сбой обновления воркера (#119)', () => {
+  it('не удаляет кэш активного воркера и после сбоя офлайн доступны старые HTML и JS', async () => {
+    // Только воркер правится, файлы сборки те же → хэш сборки совпадает.
+    // Новый воркер обязан работать в СВОЁМ кэше: его сорванная установка
+    // не имеет права стирать хранилище действующего.
+    const precache = ['index.html', 'assets/app-hash.js'];
+    const stores = new Map<string, Map<string, FakeResponse>>();
+    const working = loadSw(precache, { '/index.html': html(), '/assets/app-hash.js': script() }, { stores });
+
+    expect((await working.install()).map((r) => r.status)).toEqual(['fulfilled']);
+
+    // Новый код шаблона при том же хэше сборки; ассет теперь отвечает 404.
+    const broken = loadSw(
+      precache,
+      { '/index.html': html(), '/assets/app-hash.js': new TypeError('404') },
+      { stores, template: `${TEMPLATE}\n// правка шаблона воркера без смены сборки\n` },
+    );
+
+    expect((await broken.install())[0].status).toBe('rejected');
+
+    // Действующий воркер (тот же шаблон и хэш) перезапущен на том же
+    // хранилище и в офлайне отдаёт старые HTML и JS из своего кэша.
+    const active = loadSw(precache, {}, { stores });
+    active.fetchMock.mockRejectedValue(new TypeError('off line'));
+
+    const servedScript = (await active.asset('/assets/app-hash.js')) as Response;
+    expect(servedScript.ok).toBe(true);
+    expect(servedScript.headers.get('content-type')).toContain('javascript');
+
+    const servedPage = (await active.navigate('/')) as Response;
+    expect(servedPage.ok).toBe(true);
+    expect(servedPage.headers.get('content-type')).toContain('text/html');
   });
 });
 

@@ -47,6 +47,19 @@ describe('Обновление вкладки новым воркером (#119)
     expect(reload).not.toHaveBeenCalled();
   });
 
+  it('вкладку первого визита следующий релиз всё же перезагружает: пропускается только первое получение контроллера', () => {
+    // null → v1 → v2 на одной вкладке: v1 отдал странице её же сборку,
+    // v2 — уже новый релиз, старая вкладка обязана перезагрузиться.
+    const navigator = fakeNavigator(null);
+    const reload = vi.fn();
+    watchForControllerUpdate(reload);
+
+    navigator.emit('controllerchange'); // v1 — первое назначение контроллера
+    navigator.emit('controllerchange'); // v2 — новый воркер забрал вкладку
+
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
   it('после остановки слушателя вкладку не перезагружает', () => {
     const navigator = fakeNavigator({ scriptURL: 'https://tuner.test/sw.js' });
     const reload = vi.fn();
