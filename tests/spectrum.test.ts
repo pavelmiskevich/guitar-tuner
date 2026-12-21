@@ -71,3 +71,50 @@ describe('computeSpectrum и findPeakNear (#4)', () => {
     expect(Math.abs(cents(findPeakNear(spectrum, 196, 50)!.frequency, 196.5))).toBeLessThan(0.2);
   });
 });
+
+describe('DC-составляющая и порог maxDb (#122)', () => {
+  const dbfs = (level: number) => Math.pow(10, level / 20);
+  const withDc = (signal: Float32Array, dc: number) => {
+    const out = new Float32Array(signal.length);
+    for (let i = 0; i < signal.length; i++) out[i] = signal[i] + dc;
+    return out;
+  };
+
+  it('DC не поднимает порог maxDb и не прячет тихие партиалы аккорда', () => {
+    // Воспроизведение #122: тихий удар с DC 0.08 — основной тон −66 дБ,
+    // 5-й партиал −80 дБ. Без снятия DC db[0] = −15,9 дБ и порог
+    // maxDb − 60 = −75,9 дБ отбрасывает партиал.
+    const strum = tone([{ freq: 110, amp: dbfs(-66) }, { freq: 550, amp: dbfs(-80) }]);
+    const spectrum = computeSpectrum(withDc(strum, 0.08), SR);
+    expect(spectrum.maxDb).toBeCloseTo(-66, 0);
+    const partial = findPeakNear(spectrum, 550, 50);
+    expect(partial).not.toBeNull();
+    expect(Math.abs(cents(partial!.frequency, 550))).toBeLessThan(1);
+    expect(partial!.db).toBeGreaterThan(-82);
+  });
+
+  it('постоянное смещение само по себе не сигнал', () => {
+    const spectrum = computeSpectrum(new Float32Array(N).fill(0.15), SR);
+    expect(spectrum.maxDb).toBeLessThan(-100);
+    expect(findPeakNear(spectrum, 100, 50)).toBeNull();
+  });
+
+  it('гул ниже 60 Гц не участвует в пороге maxDb', () => {
+    // Фон-полоса floorDb начинается с 60 Гц — maxDb должен считаться там же,
+    // иначе 30-герцовый гул поднимает порог и глушит струны.
+    const signal = tone([{ freq: 30, amp: dbfs(-20) }, { freq: 110, amp: dbfs(-66) }]);
+    const spectrum = computeSpectrum(signal, SR);
+    expect(spectrum.maxDb).toBeLessThan(-60);
+  });
+
+  it('пустой и одноотсчётный вход не дают NaN в спектре', () => {
+    for (const input of [new Float32Array(0), new Float32Array(1).fill(0.5)]) {
+      const spectrum = computeSpectrum(input, SR);
+      expect(spectrum.maxDb).toBeLessThan(0);
+      for (let k = 0; k < spectrum.db.length; k++) {
+        expect(spectrum.db[k]).not.toBeNaN();
+      }
+      expect(findPeakNear(spectrum, 110, 50)).toBeNull();
+    }
+  });
+});

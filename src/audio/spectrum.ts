@@ -41,18 +41,28 @@ export interface SpectrumPeak {
 }
 
 
-/** Амплитудный спектр сигнала с окном Ханна и дополнением нулями. */
+/**
+ * Амплитудный спектр сигнала с окном Ханна и дополнением нулями.
+ * Постоянная составляющая снимается до окна: DC микрофонного тракта иначе
+ * попадает в бин 0, завышает maxDb (порог findPeakNear) и прячет тихие
+ * партиалы аккорда (#122).
+ */
 export function computeSpectrum(samples: Float32Array, sampleRate: number): Spectrum {
   const length = samples.length;
   const n = nextPowerOfTwo(length) * ZERO_PAD;
   const re = new Float64Array(n);
   const im = new Float64Array(n);
 
+  let mean = 0;
+  for (let i = 0; i < length; i++) mean += samples[i];
+  mean /= length || 1;
+
   let windowSum = 0;
   for (let i = 0; i < length; i++) {
-    const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (length - 1));
+    // Math.max — защита от 0/0 при length ≤ 1: без неё окно даёт NaN (#122).
+    const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / Math.max(1, length - 1));
     windowSum += w;
-    re[i] = samples[i] * w;
+    re[i] = (samples[i] - mean) * w;
   }
   fftInPlace(re, im);
 
@@ -60,17 +70,22 @@ export function computeSpectrum(samples: Float32Array, sampleRate: number): Spec
   const bins = Math.min(n / 2, Math.ceil(MAX_STORED_HZ / binHz) + 1);
   const db = new Float32Array(bins);
   // Синусоида амплитуды A даёт в пике A·Σw/2 — нормируем, чтобы 0 дБ было полной шкалой.
-  const scale = 2 / windowSum;
+  // На пустом входе Σw = 0: scale = 0, спектр остаётся «тихим», а не NaN.
+  const scale = windowSum > 0 ? 2 / windowSum : 0;
+
+  // Полоса гитары — общая для maxDb и floorDb: DC (бин 0) и гул ниже 60 Гц
+  // не должны поднимать порог поиска пиков (#122).
+  const lo = Math.max(1, Math.floor(60 / binHz));
+  const hi = Math.min(bins - 1, Math.ceil(2500 / binHz));
+
   let maxDb = -Infinity;
   for (let k = 0; k < bins; k++) {
     const mag = Math.hypot(re[k], im[k]) * scale;
     const value = 20 * Math.log10(mag + 1e-12);
     db[k] = value;
-    if (value > maxDb) maxDb = value;
+    if (k >= lo && k <= hi && value > maxDb) maxDb = value;
   }
 
-  const lo = Math.max(1, Math.floor(60 / binHz));
-  const hi = Math.min(bins - 1, Math.ceil(2500 / binHz));
   const band = Array.from(db.subarray(lo, hi)).sort((a, b) => a - b);
   const floorDb = band.length > 0 ? band[Math.floor(band.length / 2)] : -Infinity;
 
