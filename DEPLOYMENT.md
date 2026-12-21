@@ -79,20 +79,30 @@
 # 1. Упаковка папки dist
 tar -czf dist.tar.gz -C dist .
 
-# 2. Временный каталог на сервере: mktemp даёт непредсказуемое имя, umask 077
-#    закрывает доступ остальным пользователям. Предсказуемый /tmp/dist.tar.gz
-#    кто-то из локальных пользователей может подменить симлинком, пока архив
-#    там лежит, и sudo tar распакует его куда угодно (#120).
-$TMPD = (ssh -p <PORT> <USER>@<SERVER_IP> "umask 077; mktemp -d").Trim()
+# 2. Временный каталог на сервере: mktemp с фиксированным префиксом даёт
+#    непредсказуемое имя, umask 077 закрывает доступ остальным пользователям.
+#    Предсказуемый /tmp/dist.tar.gz кто-то из локальных пользователей может
+#    подменить симлинком, пока архив там лежит, и sudo tar распакует его куда
+#    угодно (#120). STDOUT SSH подставляется в следующие команды, включая
+#    очистку, поэтому проверяем код завершения и ровно одну строку фиксированного
+#    формата: лишняя строка при входе или ошибка mktemp не разобьют пути (#120).
+$MK = @(ssh -p <PORT> <USER>@<SERVER_IP> "umask 077; mktemp -d /tmp/gt-deploy.XXXXXX")
+if ($LASTEXITCODE -ne 0) { throw "ssh с mktemp завершился с кодом $LASTEXITCODE — раскладки нет" }
+if ($MK.Count -ne 1 -or $MK[0] -notmatch '^/tmp/gt-deploy\.[A-Za-z0-9]{6}$') { throw "непредвиденный ответ ssh: $($MK -join ' | ')" }
+$TMPD = $MK[0]
 
-# 3. Копирование архива в этот каталог
+# 3. Копирование архива в этот каталог: без успешного scp распаковывать нечего
 scp -P <PORT> dist.tar.gz <USER>@<SERVER_IP>:"$TMPD/dist.tar.gz"
+if ($LASTEXITCODE -ne 0) { throw "scp завершился с кодом $LASTEXITCODE — распаковка не начата" }
 
 # 4. Распаковка в новый выпуск и атомарное переключение симлинка.
 #    flock — тот же блокировочный файл, что у CI-выкладки и отката: параллельная
 #    выкладка не перемнёт симлинк в гонке (#120). ln -sfnT — с -T, иначе линк
-#    спрячется внутрь каталога, куда вёл предыдущий линк.
-ssh -p <PORT> <USER>@<SERVER_IP> "set -e; REL=<WEBROOT>/releases/`$(date +%Y%m%d-%H%M%S); sudo mkdir -p `$REL; sudo tar -xzf $TMPD/dist.tar.gz -C `$REL; sudo chown -R root:root <WEBROOT>; sudo flock -w 15 <WEBROOT> ln -sfnT `$REL <WEBROOT>/current; rm -rf $TMPD; echo `$REL"
+#    спрячется внутрь каталога, куда вёл предыдущий линк. Очистка — конкретный
+#    архив и rmdir освободившегося каталога (rmdir не тронет чужое содержимое),
+#    а не rm -rf по пути из SSH (#120).
+ssh -p <PORT> <USER>@<SERVER_IP> "set -e; REL=<WEBROOT>/releases/`$(date +%Y%m%d-%H%M%S); sudo mkdir -p `$REL; sudo tar -xzf '$TMPD/dist.tar.gz' -C `$REL; sudo chown -R root:root <WEBROOT>; sudo flock -w 15 <WEBROOT> ln -sfnT `$REL <WEBROOT>/current; rm -f '$TMPD/dist.tar.gz'; rmdir '$TMPD'; echo `$REL"
+if ($LASTEXITCODE -ne 0) { throw "выкладка завершилась с кодом $LASTEXITCODE — проверьте current вручную" }
 
 # 5. Удаление локального временного архива
 Remove-Item -Force dist.tar.gz
@@ -103,22 +113,33 @@ Remove-Item -Force dist.tar.gz
 # 1. Упаковка папки dist
 tar -czf dist.tar.gz -C dist .
 
-# 2. Временный каталог на сервере (mktemp + umask 077): предсказуемый
-#    /tmp/dist.tar.gz подменяем, пока ждёт sudo tar (#120)
-TMPD=$(ssh -p <PORT> <USER>@<SERVER_IP> 'umask 077; mktemp -d')
+# 2. Временный каталог на сервере: mktemp с фиксированным префиксом и umask 077
+#    (предсказуемый /tmp/dist.tar.gz подменяют симлинком, пока он ждёт sudo
+#    tar — #120). STDOUT SSH уходит в следующие команды, включая очистку,
+#    поэтому проверяем код возврата и ровно одну строку фиксированного формата:
+#    лишняя строка при входе или ошибка mktemp не разобьют пути (#120)
+TMPD=$(ssh -p <PORT> <USER>@<SERVER_IP> 'umask 077; mktemp -d /tmp/gt-deploy.XXXXXX') \
+  || { echo "ssh с mktemp не удался — раскладки нет" >&2; exit 1; }
+[[ "$TMPD" =~ ^/tmp/gt-deploy\.[A-Za-z0-9]{6}$ ]] \
+  || { echo "непредвиденный ответ ssh: '$TMPD'" >&2; exit 1; }
 
-# 3. Копирование архива в этот каталог
-scp -P <PORT> dist.tar.gz <USER>@<SERVER_IP>:"$TMPD/dist.tar.gz"
+# 3. Копирование архива в этот каталог: без успешного scp распаковывать нечего
+scp -P <PORT> dist.tar.gz <USER>@<SERVER_IP>:"$TMPD/dist.tar.gz" \
+  || { echo "scp не удался — распаковка не начата" >&2; exit 1; }
 
-# 4. Распаковка в новый выпуск; переключение симлинка под flock CI и с -T (#120)
+# 4. Распаковка в новый выпуск; переключение симлинка под flock CI и с -T (#120).
+#    Очистка — конкретный архив и rmdir освободившегося каталога вместо rm -rf
+#    по пути из SSH (#120)
 ssh -p <PORT> <USER>@<SERVER_IP> 'set -e
   REL=<WEBROOT>/releases/$(date +%Y%m%d-%H%M%S)
   sudo mkdir -p "$REL"
   sudo tar -xzf "'"$TMPD"'/dist.tar.gz" -C "$REL"
   sudo chown -R root:root <WEBROOT>
   sudo flock -w 15 <WEBROOT> ln -sfnT "$REL" <WEBROOT>/current
-  rm -rf "'"$TMPD"'"
-  echo "выложено: $REL"'
+  rm -f "'"$TMPD"'/dist.tar.gz"
+  rmdir "'"$TMPD"'"
+  echo "выложено: $REL"' \
+  || { echo "выкладка завершилась ошибкой — проверьте current вручную" >&2; exit 1; }
 
 # 5. Очистка локального архива
 rm -f dist.tar.gz
@@ -145,13 +166,25 @@ ssh -p <PORT> <USER>@<SERVER_IP> 'sudo flock -w 15 <WEBROOT> ln -sfnT <WEBROOT>/
 себя — худшее, что может сделать команда уборки.
 
 ```bash
-ssh -p <PORT> <USER>@<SERVER_IP> 'set -e
-  CUR=$(basename "$(readlink <WEBROOT>/current)")
-  cd <WEBROOT>/releases
-  # -F — точное сравнение строк: без него символы имени текущего выпуска
-  # трактуются как regex и уборка может пощадить/снести не то (#120)
-  ls -1 | sort -r | tail -n +6 | grep -Fvx "$CUR" | xargs -r sudo rm -rf
-  ls -1 | sort -r'
+# Блокировку <WEBROOT> держим от чтения current до конца уборки: без неё
+# параллельный откат может переключить current на выпуск за пределами пятёрки
+# как раз между чтением и удалением — grep -Fvx исключит уже прежнее имя, и
+# новый активный каталог попадёт под rm (#120). Команды уходят на сервер через
+# stdin (bash -s) и выполняются root'ом под flock — кавычки локальной и
+# удалённой оболочки не переплетаются.
+ssh -p <PORT> <USER>@<SERVER_IP> 'sudo flock -w 15 <WEBROOT> bash -s' <<'EOF'
+set -e
+# нет читаемого current — прерываем: без CUR уборка осталась бы без
+# исключения и снесла бы работающий выпуск
+CUR=$(readlink <WEBROOT>/current) \
+  || { echo "не удалось прочитать current — уборка прервана" >&2; exit 1; }
+CUR=$(basename "$CUR")
+cd <WEBROOT>/releases
+# -F — точное сравнение строк: без него символы имени текущего выпуска
+# трактуются как regex и уборка может пощадить/снести не то (#120)
+ls -1 | sort -r | tail -n +6 | grep -Fvx "$CUR" | xargs -r rm -rf
+ls -1 | sort -r
+EOF
 ```
 
 ### Проверка после доставки
@@ -171,9 +204,14 @@ network-first, поэтому обновляется при первой же у
 ### Вариант B. Через rsync (для Linux / macOS)
 ```bash
 REL=<WEBROOT>/releases/$(date +%Y%m%d-%H%M%S)
-rsync -avz --rsync-path="sudo rsync" -e "ssh -p <PORT>" dist/ <USER>@<SERVER_IP>:"$REL/"
-# Переключение симлинка под flock CI и с -T — как в варианте A (#120)
-ssh -p <PORT> <USER>@<SERVER_IP> "sudo flock -w 15 <WEBROOT> ln -sfnT $REL <WEBROOT>/current"
+# Переключение — только при успешном rsync: при обрыве копирования каталог
+# уже может существовать, и отдельная ssh-команда успешно повесила бы current
+# на неполный выпуск (#120). При ненулевом коде rsync до ssh дело не доходит,
+# current остаётся на прежнем выпуске.
+rsync -avz --rsync-path="sudo rsync" -e "ssh -p <PORT>" dist/ <USER>@<SERVER_IP>:"$REL/" \
+  && ssh -p <PORT> <USER>@<SERVER_IP> "sudo flock -w 15 <WEBROOT> ln -sfnT $REL <WEBROOT>/current" \
+  && echo "выложено: $REL" \
+  || { echo "выкладка не состоялась — current не изменён" >&2; exit 1; }
 ```
 
 `--rsync-path="sudo rsync"` — по той же причине, что и `sudo` в варианте A: каталоги
@@ -386,11 +424,14 @@ add_header Strict-Transport-Security "max-age=31536000" always;
 # получает отказ при включении тюнера.
 add_header Permissions-Policy "microphone=(self)" always;
 # Хэш 'sha256-...' — inline-скрипт выбора темы в index.html (до бандла).
-# Если скрипт изменится, пересчитайте хэш так:
-#   openssl dgst -sha256 -binary theme.js | openssl base64 -A
-# где theme.js — текст между <script> и </script> этого скрипта.
+# Браузер считает хэш по тексту после нормализации переносов до LF, а файл
+# в репозитории — с CRLF: хэш от CRLF-текста Chromium блокирует (#120).
+# Если скрипт изменится, пересчитайте хэш по LF-тексту, сохраняя начальные
+# и конечные пробелы и переводы строк (theme.js — текст между <script> и
+# </script> этого скрипта целиком):
+#   perl -0pe 's/\r\n?/\n/g' theme.js | openssl dgst -sha256 -binary | openssl base64 -A
 # style-src 'unsafe-inline' — инлайновые стили React; img-src data: — SVG-favicon.
-add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'sha256-3onoAmBQmOq1/4LWvCgrGq6y3jEpAiNmtKeYwpLOZqc='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'" always;
+add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'sha256-65NBNJWaMsd9q2ifd6OE6JIcG5Pl++15QdP+QspGBXM='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'" always;
 ```
 
 Конфигурация сайта в `/etc/nginx/sites-available/guitar-tuner`:
@@ -446,23 +487,28 @@ server {
     # в окне выкладки (#119). try_files =404 не даёт fallback'у сработать здесь.
     # Имена в /assets/ содержат хэш содержимого — их можно кэшировать на год,
     # а immutable подсказывает браузеру не запрашивать файл даже по ETag.
+    # Без always: заголовок нужен только успешным ответам. С always nginx
+    # приклеивал годовое кэширование и к 404 (#120 на Nginx 1.31.11), и
+    # застрявшая в кэше/промежуточном прокси ошибка переживала повторную
+    # публикацию файла с тем же именем.
     location ^~ /assets/ {
         try_files $uri =404;
-        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header Cache-Control "public, max-age=31536000, immutable";
         include /etc/nginx/snippets/security-headers.conf;
     }
 
     # Шрифты и нехэшированные файлы (иконки, QR-код) меняются вместе с
     # выпуском — месяц, а не год: застрявшая в кэше на год старая иконка
-    # после редизайна неприятна (#120).
+    # после редизайна неприятна (#120). Без always — по той же причине,
+    # что и /assets/ выше.
     location ^~ /fonts/ {
         try_files $uri =404;
-        add_header Cache-Control "public, max-age=2592000" always;
+        add_header Cache-Control "public, max-age=2592000";
         include /etc/nginx/snippets/security-headers.conf;
     }
 
     location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff2)$ {
-        add_header Cache-Control "public, max-age=2592000" always;
+        add_header Cache-Control "public, max-age=2592000";
         include /etc/nginx/snippets/security-headers.conf;
     }
 

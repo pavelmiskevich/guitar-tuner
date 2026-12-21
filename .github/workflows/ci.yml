@@ -103,6 +103,15 @@ jobs:
       - name: Модульные тесты и покрытие
         run: npm run test:coverage
 
+      # Конфигурация и процедуры из DEPLOYMENT.md проверяются на живых Nginx
+      # и bash в docker — извлечение прямо из документа, чтобы харнесс и
+      # инструкция не разъезжались (#120).
+      - name: Nginx, уборка и раскладка из DEPLOYMENT.md в docker
+        run: bash tests/deploy/nginx120-check.sh
+
+      - name: Синтаксис команд из DEPLOYMENT.md
+        run: bash tests/deploy/doc-snippets-check.sh
+
       # QR-код для карточки доната в репозитории не хранится (см. .gitignore),
       # поэтому в сборку на раннере он попадает из секрета. Без секрета шаг
       # пропускается, и карточка показывает запасной значок — так же, как в
