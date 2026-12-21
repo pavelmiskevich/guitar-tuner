@@ -88,7 +88,12 @@ describe('Настройки из localStorage: строи', () => {
     expect(isValidTuning({ ...base, instrument: undefined })).toBe(false);
     expect(isValidTuning({ ...base, instrument: 'piano' })).toBe(false);
 
-    const withString = (open: unknown) => ({ ...base, strings: [{ ...base.strings[0], open }] });
+    // Менять только open первой струны, не трогая число струн: иначе строка
+    // отпадает по числу струн (#124) вместо проверяемой причины.
+    const withString = (open: unknown) => ({
+      ...base,
+      strings: base.strings.map((s: Record<string, unknown>, i: number) => (i === 0 ? { ...s, open } : s)),
+    });
     expect(isValidTuning(withString({ midi: 40, name: 'E', octave: 2 }))).toBe(true);
     expect(isValidTuning(withString({ midi: 40, octave: 2 }))).toBe(false);
     expect(isValidTuning(withString({ midi: 40, name: 'H', octave: 2 }))).toBe(false);
@@ -96,5 +101,62 @@ describe('Настройки из localStorage: строи', () => {
     expect(isValidTuning(withString({ midi: 5, name: 'F', octave: -1 }))).toBe(false);
     expect(isValidTuning(withString({ midi: 120, name: 'C', octave: 9 }))).toBe(false);
     expect(isValidTuning(withString({ midi: 40.5, name: 'E', octave: 2 }))).toBe(false);
+  });
+});
+
+describe('Валидация пользовательских строёв (#124)', () => {
+  const base = JSON.parse(JSON.stringify(DEFAULT_TUNING));
+
+  it('требует не менее 4 струн, как разбор ссылки и генератор в настройках', () => {
+    for (const n of [1, 2, 3]) {
+      expect(isValidTuning({ ...base, strings: base.strings.slice(0, n) })).toBe(false);
+    }
+    expect(isValidTuning({ ...base, strings: base.strings.slice(0, 4) })).toBe(true);
+  });
+
+  it('требует у каждой струны положительный целый уникальный stringNumber', () => {
+    const mapFirst = (fn: (s: Record<string, unknown>) => Record<string, unknown>) => ({
+      ...base,
+      strings: base.strings.map((s: Record<string, unknown>, i: number) => (i === 0 ? fn(s) : s)),
+    });
+
+    // Нет stringNumber вовсе — в UI это `undefined-я струна` и коллизии ключей React.
+    expect(isValidTuning(mapFirst(({ stringNumber: _omit, ...rest }) => rest))).toBe(false);
+    expect(isValidTuning(mapFirst(s => ({ ...s, stringNumber: 5.5 })))).toBe(false);
+    expect(isValidTuning(mapFirst(s => ({ ...s, stringNumber: 0 })))).toBe(false);
+    expect(isValidTuning(mapFirst(s => ({ ...s, stringNumber: '6' })))).toBe(false);
+    // Все струны с одним номером: findIndex по stringNumber всегда возвращает 0-ю.
+    expect(isValidTuning({ ...base, strings: base.strings.map((s: Record<string, unknown>) => ({ ...s, stringNumber: 6 })) })).toBe(false);
+  });
+
+  it('требует у каждой струны целый index', () => {
+    const mapFirst = (fn: (s: Record<string, unknown>) => Record<string, unknown>) => ({
+      ...base,
+      strings: base.strings.map((s: Record<string, unknown>, i: number) => (i === 0 ? fn(s) : s)),
+    });
+    expect(isValidTuning(mapFirst(({ index: _omit, ...rest }) => rest))).toBe(false);
+    expect(isValidTuning(mapFirst(s => ({ ...s, index: 1.5 })))).toBe(false);
+  });
+
+  it('требует строковый category (обязательное поле Tuning)', () => {
+    expect(isValidTuning({ ...base, category: undefined })).toBe(false);
+    expect(isValidTuning({ ...base, category: 42 })).toBe(false);
+  });
+
+  it('сверяет open.name и open.octave с midiToPitch(open.midi)', () => {
+    const withString = (open: unknown) => ({
+      ...base,
+      strings: base.strings.map((s: Record<string, unknown>, i: number) => (i === 0 ? { ...s, open } : s)),
+    });
+    // midi 40 — это E2; противоречивые имя/октава ломают подписи и расчёты.
+    expect(isValidTuning(withString({ midi: 40, name: 'A', octave: 2 }))).toBe(false);
+    expect(isValidTuning(withString({ midi: 40, name: 'E', octave: 3 }))).toBe(false);
+    expect(isValidTuning(withString({ midi: 40, name: 'E', octave: 999.5 }))).toBe(false);
+  });
+
+  it('признаёт все пресеты — новый валидатор не отсеивает корректные строи', () => {
+    for (const tuning of TUNING_PRESETS) {
+      expect(isValidTuning(JSON.parse(JSON.stringify(tuning)))).toBe(true);
+    }
   });
 });

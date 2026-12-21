@@ -9,35 +9,52 @@
  * к хранилищу, а связывает их этот модуль.
  */
 import type { Tuning } from './tunings';
-import { NOTE_NAMES } from './notes';
+import { midiToPitch } from './notes';
 import { INSTRUMENT_TYPES, MAX_STRING_MIDI, MIN_STRING_MIDI, STORAGE_KEYS, readSetting, writeSetting } from './storage';
 
-/** Проверка формы сохранённого строя: одна битая запись не должна ронять приложение. */
+/**
+ * Проверка формы сохранённого строя: одна битая запись не должна ронять приложение.
+ * Кроме формы сверяем инварианты грифа (#124): число струн (FretboardSVG делит
+ * на numStrings-1), уникальные целые stringNumber (ключи React и поиск «В строе»)
+ * и согласованность open.name/open.octave с midiToPitch(open.midi).
+ */
 export function isValidTuning(value: unknown): value is Tuning {
   if (typeof value !== 'object' || value === null) return false;
   const t = value as Record<string, unknown>;
 
   if (typeof t.id !== 'string' || t.id === '') return false;
   if (typeof t.name !== 'string') return false;
+  if (typeof t.category !== 'string') return false;
   if (typeof t.instrument !== 'string' || !(INSTRUMENT_TYPES as readonly string[]).includes(t.instrument)) return false;
-  if (!Array.isArray(t.strings) || t.strings.length < 1 || t.strings.length > 12) return false;
+  // Тот же минимум 4 струны, что при разборе строя из ссылки (domain/deepLink)
+  // и в генераторе настроек; меньше — деление на ноль в координатах грифа.
+  if (!Array.isArray(t.strings) || t.strings.length < 4 || t.strings.length > 12) return false;
 
-  // Те же границы, что при разборе строя из ссылки (domain/deepLink).
+  const stringNumbers = new Set<number>();
+  // Те же границы MIDI, что при разборе строя из ссылки (domain/deepLink).
   return t.strings.every(s => {
     if (typeof s !== 'object' || s === null) return false;
     const str = s as Record<string, unknown>;
+    if (typeof str.index !== 'number' || !Number.isInteger(str.index) || str.index < 1) return false;
+    const number = str.stringNumber;
+    if (typeof number !== 'number' || !Number.isInteger(number) || number < 1 || stringNumbers.has(number)) return false;
+    stringNumbers.add(number);
+
     const open = str.open as Record<string, unknown> | undefined;
     if (typeof open !== 'object' || open === null) return false;
-    return (
-      typeof open.midi === 'number' &&
-      Number.isInteger(open.midi) &&
-      open.midi >= MIN_STRING_MIDI &&
-      open.midi <= MAX_STRING_MIDI &&
-      typeof open.name === 'string' &&
-      (NOTE_NAMES as string[]).includes(open.name) &&
-      typeof open.octave === 'number' &&
-      Number.isFinite(open.octave)
-    );
+    if (
+      typeof open.midi !== 'number' ||
+      !Number.isInteger(open.midi) ||
+      open.midi < MIN_STRING_MIDI ||
+      open.midi > MAX_STRING_MIDI ||
+      typeof open.name !== 'string' ||
+      typeof open.octave !== 'number' ||
+      !Number.isInteger(open.octave)
+    ) return false;
+    // Противоречивые имя/октава (например midi 40 при имени 'A') доходят до UI
+    // и расчётов — сверяем их с midi, как их создаёт midiToPitch.
+    const expected = midiToPitch(open.midi);
+    return open.name === expected.name && open.octave === expected.octave;
   });
 }
 
