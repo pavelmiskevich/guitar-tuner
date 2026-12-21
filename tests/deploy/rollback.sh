@@ -20,6 +20,7 @@ publish() {
 }
 
 ssh() {
+  [[ $1 == -- ]] && shift || true   # CI передаёт «--» перед хостом (#118)
   [[ $# == 2 && $1 == test-server ]] || return 1
   bash -c "$2"
 }
@@ -51,7 +52,7 @@ rollback=(bash scripts/deploy/remote-rollback.sh "$DEPLOY_PATH")
 current="$DEPLOY_PATH/current"
 previous="$(publish v1)"
 [[ -z $previous ]]
-"${verify[@]}" v1 "$previous" test-server
+"${verify[@]}" v1 "$previous" -- test-server
 [[ $(readlink "$current") == releases/v1 ]]
 
 # Прежний выпуск после ручного отката старше пяти свежих. Уборка обязана его сохранить.
@@ -64,7 +65,7 @@ previous="$(publish v9)"
 
 # Сбой одного сайта, успешная проверка другого и повторная проверка обоих после отката.
 : > requests
-expect_failure "${verify[@]}" v9 "$previous" test-server
+expect_failure "${verify[@]}" v9 "$previous" -- test-server
 [[ $(readlink "$current") == releases/v1 ]]
 [[ $(grep -c 'first.test/assets/index-v9.js' requests) == 5 ]]
 grep -q 'second.test/assets/index-v9.js' requests
@@ -98,7 +99,7 @@ previous="$(publish v10)"
 [[ $previous == v1 ]]
 : > "$GITHUB_STEP_SUMMARY"
 export font_error=1
-expect_failure "${verify[@]}" v10 "$previous" test-server
+expect_failure "${verify[@]}" v10 "$previous" -- test-server
 unset font_error
 [[ $(readlink "$current") == releases/v1 ]]
 [[ $(grep -c '❌ https://second.test' "$GITHUB_STEP_SUMMARY") == 2 ]]
@@ -107,7 +108,7 @@ unset font_error
 # Первый выпуск: проверка падает, но возвращаться некуда.
 export DEPLOY_PATH="$tmp/empty"
 previous="$(publish v9)"
-expect_failure "${verify[@]}" v9 "$previous" test-server
+expect_failure "${verify[@]}" v9 "$previous" -- test-server
 [[ $(readlink "$DEPLOY_PATH/current") == releases/v9 ]]
 grep -q 'предыдущего выпуска нет' "$GITHUB_STEP_SUMMARY"
 echo "Проверки выкладки и отката прошли"
