@@ -287,26 +287,31 @@ export class PitchDetector {
     // давал частоту вне полутона (#121).
     const peaks = this.peakTaus;
     this.peakCount = 0;
-    let isPositive = false;
+    // Начальная положительная область относится к нулевой задержке.
+    // Её конец ищем от начала NSDF: первая область с периодом сигнала
+    // может начаться раньше minTau, а её пик — уже внутри диапазона.
+    let firstNonPositiveTau = 1;
+    while (firstNonPositiveTau < maxTau && this.nsdfBuffer[firstNonPositiveTau] > 0) {
+      firstNonPositiveTau++;
+    }
+
     let regionMaxTau = -1;
     let regionMaxVal = 0;
 
-    for (let tau = minTau; tau < maxTau; tau++) {
+    for (let tau = Math.max(minTau, firstNonPositiveTau + 1); tau < maxTau; tau++) {
       const val = this.nsdfBuffer[tau];
       const prev = this.nsdfBuffer[tau - 1];
 
       if (val <= 0) {
         if (regionMaxTau !== -1) peaks[this.peakCount++] = regionMaxTau;
-        isPositive = false;
         regionMaxTau = -1;
         regionMaxVal = 0;
         continue;
       }
 
-      if (prev <= 0) isPositive = true;
       // Проверяем и правого соседа: на границе maxTau область может
       // всё ещё расти, а интерполяция на склоне даёт ложную частоту.
-      if (isPositive && val > regionMaxVal && val > prev && val >= this.nsdfBuffer[tau + 1]) {
+      if (val > regionMaxVal && val > prev && val >= this.nsdfBuffer[tau + 1]) {
         regionMaxTau = tau;
         regionMaxVal = val;
       }

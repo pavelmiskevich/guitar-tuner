@@ -33,6 +33,19 @@ test.describe('тюнер', () => {
     await expect(page.getByTestId('string-chip-6')).toHaveAttribute('data-state', 'done');
   });
 
+  test('выбирает верхнюю струну октавной пары E5–E6 (#84)', async ({ page }) => {
+    await page.goto('/?source=share#tab=tuner&tuning=custom-high&strings=40.45.76.88&inst=guitar');
+    await startMic(page);
+    const frequency = noteFrequency('E6');
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), frequency);
+
+    const measured = page.getByTestId('tuner-measured');
+    await expect.poll(async () => {
+      return Math.abs(Number.parseFloat(await measured.innerText()) - frequency);
+    }, { timeout: 8_000 }).toBeLessThan(3);
+    await expect(page.getByTestId('tuner-target')).toContainText('1318.5 Гц');
+  });
+
   test('на заниженной струне требует подтянуть', async ({ page }) => {
     await startMic(page);
     await page.evaluate((f) => window.__fakeMic.setFrequency(f), centsOff('E2', -20));
