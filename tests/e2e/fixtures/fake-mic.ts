@@ -17,6 +17,18 @@ interface FakeMic {
    * с событием ended — как при отзыве разрешения или отключении гарнитуры.
    */
   endTracks(): void;
+  /**
+   * Временная тишина источника (на iOS так бывает во время звонка): у выданных
+   * дорожек muted становится true и уходит событие 'mute' — это пауза, а не обрыв.
+   */
+  muteTracks(): void;
+  /** Снимает muteTracks(): событие 'unmute' возвращает анализ к работе. */
+  unmuteTracks(): void;
+  /**
+   * Задержка getUserMedia: запрос висит, как над открытым диалогом разрешения,
+   * и тест успевает что-то изменить до его ответа.
+   */
+  setAccessDelay(ms: number): void;
   silence(): void;
   stop(): void;
   readonly frequency: number;
@@ -52,6 +64,7 @@ export async function installFakeMic(page: Page): Promise<void> {
     const oscillators: OscillatorNode[] = [];
     let currentFreq = 82.41;
     let accessDenied = false;
+    let accessDelayMs = 0;
     /** Клоны, выданные приложению: их и обрываем в endTracks(). */
     const issuedStreams: MediaStream[] = [];
 
@@ -160,6 +173,28 @@ export async function installFakeMic(page: Page): Promise<void> {
           });
         });
       },
+      muteTracks() {
+        // muted — readonly-атрибут настоящего дорожки, поэтому подменяем его
+        // собственным геттером на объекте дорожки; событие, как и в endTracks,
+        // уходит вручную. Список не вычищаем: дорожки нужны и для unmute.
+        issuedStreams.forEach((issued) => {
+          issued.getAudioTracks().forEach((track) => {
+            Object.defineProperty(track, 'muted', { configurable: true, get: () => true });
+            track.dispatchEvent(new Event('mute'));
+          });
+        });
+      },
+      unmuteTracks() {
+        issuedStreams.forEach((issued) => {
+          issued.getAudioTracks().forEach((track) => {
+            delete (track as unknown as { muted?: boolean }).muted;
+            track.dispatchEvent(new Event('unmute'));
+          });
+        });
+      },
+      setAccessDelay(ms: number) {
+        accessDelayMs = ms;
+      },
       setLevel(dbfs: number) {
         ensureGraph();
         if (!ctx || !master) return;
@@ -200,6 +235,10 @@ export async function installFakeMic(page: Page): Promise<void> {
       writable: true,
       // Клон: продукт останавливает дорожки при выключении микрофона.
       value: async () => {
+        // Диалог разрешения может «висеть» — тест подвешивает ответ через
+        // setAccessDelay, чтобы успеть что-то изменить до его прихода.
+        const delay = accessDelayMs;
+        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
         if (accessDenied) {
           const err = new Error('Permission denied');
           err.name = 'NotAllowedError';

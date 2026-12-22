@@ -199,4 +199,80 @@ test.describe('тренажёр слуха', () => {
     await expect(page.getByTestId('et-guitar-hint')).toHaveCount(0);
     await expect(page.getByTestId('et-input-buttons')).toHaveAttribute('aria-pressed', 'true');
   });
+
+  test('микрофон на паузе: виден статус паузы и кнопка «Продолжить» (#126)', async ({ page }) => {
+    await page.getByTestId('et-input-guitar').click();
+    await expect(page.getByTestId('et-guitar-hint')).toBeVisible();
+
+    // Источник временно не даёт звук (на iOS так бывает во время звонка):
+    // это пауза, а не обрыв, — плашки обрыва на экране нет.
+    await page.evaluate(() => window.__fakeMic.muteTracks());
+    await expect(page.getByTestId('et-mic-paused')).toBeVisible();
+    // Подсказка «Сыграйте…» на паузе вводила бы в заблуждение: игра не засчитывается.
+    await expect(page.getByTestId('et-guitar-hint')).toHaveCount(0);
+
+    // «Продолжить» не роняет захват: пока источник молчит, остаёмся в паузе.
+    await page.getByTestId('et-mic-resume').click();
+    await expect(page.getByTestId('et-mic-paused')).toBeVisible();
+
+    // Как только источник снова даёт звук, анализ оживает и подсказка возвращается.
+    await page.evaluate(() => window.__fakeMic.unmuteTracks());
+    await expect(page.getByTestId('et-guitar-hint')).toBeVisible();
+  });
+
+  test('передумали в диалоге разрешения: поздний ответ не включает «Игру на гитаре» (#126)', async ({ page }) => {
+    // getUserMedia висит, как будто человек ещё не ответил на диалог разрешения.
+    await page.evaluate(() => window.__fakeMic.setAccessDelay(1_500));
+    await page.getByTestId('et-input-guitar').click();
+    // До ответа возвращаемся на «Кнопками».
+    await page.getByTestId('et-input-buttons').click();
+    // Ждём позднего успешного ответа: микрофон включится, но способ ответа
+    // должен остаться «Кнопками».
+    await page.waitForTimeout(2_500);
+    await expect(page.getByTestId('et-guitar-hint')).toHaveCount(0);
+    await expect(page.getByTestId('et-input-buttons')).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  test('смена режима в диалоге разрешения отменяет поздний ответ (#126)', async ({ page }) => {
+    await page.evaluate(() => window.__fakeMic.setAccessDelay(1_500));
+    await page.getByTestId('et-input-guitar').click();
+    await page.getByTestId('et-mode-quality').click();
+    await page.waitForTimeout(2_500);
+    // После возврата к «Нотам» игра на гитаре не должна включиться сама.
+    await page.getByTestId('et-mode-note').click();
+    await expect(page.getByTestId('et-guitar-hint')).toHaveCount(0);
+  });
+
+  test('кнопка прослушивания не меняет размер, пока играет (#126)', async ({ page }) => {
+    // Низкий экран: на нём действует правило уплотнения (max-height: 740px).
+    await page.setViewportSize({ width: 390, height: 700 });
+
+    const play = page.getByTestId('et-play');
+    await play.click();
+
+    // Отбираем РАЗМЕР РАЗМЕТКИ кнопки (offsetWidth, без transform scale) до конца
+    // воспроизведения: раньше их было два — 52 px, пока кнопка отключена, и
+    // 64 px сразу после, из-за чего сетка ответов прыгала на каждом вопросе.
+    const sizes = await page.evaluate(
+      () =>
+        new Promise<Array<{ w: number; h: number }>>((resolve) => {
+          const btn = document.querySelector('[data-testid="et-play"]')! as HTMLElement;
+          const seen: Array<{ w: number; h: number }> = [];
+          const started = performance.now();
+          const sample = () => {
+            const last = seen[seen.length - 1];
+            if (!last || last.w !== btn.offsetWidth || last.h !== btn.offsetHeight) {
+              seen.push({ w: btn.offsetWidth, h: btn.offsetHeight });
+            }
+            if (performance.now() - started < 1_600) requestAnimationFrame(sample);
+            else resolve(seen);
+          };
+          requestAnimationFrame(sample);
+        }),
+    );
+
+    // Уплотнение действительно применяется: кнопка меньше обычных 64 px.
+    expect(sizes[0].w).toBeLessThan(64);
+    expect(sizes, `размеры кнопки за воспроизведение: ${JSON.stringify(sizes)}`).toHaveLength(1);
+  });
 });

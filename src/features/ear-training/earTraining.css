@@ -84,6 +84,16 @@
   color: var(--sig-in);
 }
 
+/* Пауза микрофона в режиме игры (#126): предупреждение и «Продолжить» в одну
+   строку — на паузе игра не засчитывается, и подсказка «Сыграйте…» была бы
+   обманом. */
+.ear-screen .ear-guitar-hint--paused {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  color: var(--sig-near);
+}
+
 /* — Карточка вопроса — */
 .ear-screen .ear-question-panel {
   display: flex;

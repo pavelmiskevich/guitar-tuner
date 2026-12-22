@@ -647,9 +647,12 @@ button {
   }
 
   /* Кнопка прослушивания и подсказка под ней: на низком экране важнее
-     видеть варианты ответа и кнопку перехода. */
+     видеть варианты ответа и кнопку перехода. Кнопку задаём явно по
+     data-testid: через button[disabled] она попадала под правило только на
+     время воспроизведения и прыгала 52↔64 px, сдвигая сетку ответов (#126). */
   .ear-screen .panel button[disabled],
-  .ear-screen .panel button:not([data-testid]) {
+  .ear-screen .panel button:not([data-testid]),
+  .ear-screen .panel button[data-testid="et-play"] {
     width: 52px !important;
     height: 52px !important;
   }
