@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import type { Voicing } from '../../domain/chords';
 import { voicingCourseSize } from '../../domain/chords';
 import type { Tuning } from '../../domain/tunings';
@@ -63,6 +63,9 @@ export const ChordDiagramSVG: React.FC<ChordDiagramSVGProps> = ({
 
   // Воспроизведение аккорда красивым перебором (арпеджио)
   const handlePlayChord = () => {
+    // Прежний перебор доигрывать незачем: его ноты ложились поверх новых
+    // и двойной клик давал кашу из двух арпеджио (#127).
+    timeouts.clearAll();
     let delay = 0;
     voicing.frets.forEach((fret, strIdx) => {
       if (fret !== 'x') {
@@ -75,6 +78,10 @@ export const ChordDiagramSVG: React.FC<ChordDiagramSVGProps> = ({
       }
     });
   };
+
+  // Сменили аккорд, строй или A4 — ещё не начавшиеся ноты прежнего перебора
+  // играть уже нечем (#127).
+  useEffect(() => timeouts.clearAll, [voicing, tuning, a4, timeouts]);
 
   return (
     <div

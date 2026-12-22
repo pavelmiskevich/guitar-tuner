@@ -224,3 +224,113 @@ test.describe('проверка аккорда: удар (#4)', () => {
     await expect(page.getByTestId('cc-strum-waiting')).toBeVisible();
   });
 });
+
+test.describe('проверка аккорда: диалог разрешения и озвучка схемы (#127)', () => {
+  test.beforeEach(async ({ page }, testInfo) => {
+    await page.goto('/');
+    const prefix = testInfo.project.use.isMobile ? 'nav-mobile' : 'nav-desktop';
+    await page.getByTestId(`${prefix}-chord-check`).click();
+  });
+
+  test('передумали в диалоге разрешения: поздний ответ не начинает захват удара (#127)', async ({ page }) => {
+    // Источник глушим заранее: иначе дефолтный тон фикстуры (E2) поздний ответ
+    // разрешения мгновенно засчитает как «удар», и захват завершится до проверок.
+    await page.evaluate(() => window.__fakeMic.setLevel(-200));
+    await page.getByTestId('cc-mode-strum').click();
+    // getUserMedia висит, как будто человек ещё не ответил на диалог разрешения.
+    await page.evaluate(() => window.__fakeMic.setAccessDelay(1_500));
+    await page.getByTestId('cc-strum-start').click();
+    // До ответа переключаемся на «Перебор».
+    await page.getByTestId('cc-mode-arpeggio').click();
+    await page.waitForTimeout(2_500);
+
+    // Поздний ответ включил микрофон (в переборе он нужен и полезен), но
+    // фазы удара начаться не должен: в режиме перебора баннеры удара недопустимы.
+    await expect(page.getByTestId('cc-mic-toggle')).toBeVisible();
+    await expect(page.getByTestId('cc-strum-waiting')).toHaveCount(0);
+    await expect(page.getByTestId('cc-strum-timeout')).toHaveCount(0);
+  });
+
+  test('смена аккорда в диалоге разрешения отменяет поздний захват (#127)', async ({ page }) => {
+    await page.evaluate(() => window.__fakeMic.setLevel(-200));
+    await page.getByTestId('cc-mode-strum').click();
+    await page.evaluate(() => window.__fakeMic.setAccessDelay(1_500));
+    await page.getByTestId('cc-strum-start').click();
+    await page.getByTestId('cc-voicing-am-open').click();
+    await page.waitForTimeout(2_500);
+
+    // Таймаут проверок маленький: баннер ожидания сам сгорает через 5 с,
+    // и авторетрай Playwright иначе «дождался» бы его исчезновения сам.
+    await expect(page.getByTestId('cc-strum-waiting')).toHaveCount(0, { timeout: 100 });
+    await expect(page.getByTestId('cc-strum-start')).toContainText('Ударьте по всем струнам', { timeout: 100 });
+  });
+
+  // Арпеджио схемы аккорда играется таймерами. Считаем отыгранные ноты по
+  // вызовам ctx.createBuffer: он ровно один на playGuitarString (буфер
+  // Karplus-Strong рендерится синхронно) и на этом экране больше никем
+  // не вызывается. Перебор ставится на таймерах (0–450 мс), а реальный клик
+  // прилетает с round-trip латентностью ~300 мс — гонка превращалась в
+  // лотерею по таймингам. Поэтому время в странице заморожено page.clock:
+  // таймеры продвигает только тест, клики — синхронные el.click() из
+  // страницы, и число сыгранных нот детерминировано.
+  async function notesCounter(page: import('@playwright/test').Page): Promise<() => Promise<number>> {
+    await page.evaluate(() => {
+      const w = window as unknown as { __renderedNotes: number };
+      w.__renderedNotes = 0;
+      const orig = BaseAudioContext.prototype.createBuffer;
+      BaseAudioContext.prototype.createBuffer = function (...args) {
+        w.__renderedNotes += 1;
+        return orig.apply(this, args);
+      };
+    });
+    return () => page.evaluate(() => (window as unknown as { __renderedNotes: number }).__renderedNotes);
+  }
+
+  const clickInPage = (page: import('@playwright/test').Page, selector: string) =>
+    page.evaluate((sel) => (document.querySelector(sel) as HTMLElement).click(), selector);
+
+  // Произвольная фиксированная эпоха: время в странице стоит, движется
+  // только runFor() — ожидания по нотам детерминированы.
+  const CLOCK_T0 = 1_750_000_000_000;
+
+  test('повторный клик «Слушать» не накладывает прежний перебор (#127)', async ({ page }) => {
+    const notes = await notesCounter(page);
+    await page.clock.install({ time: CLOCK_T0 });
+    await page.clock.pauseAt(CLOCK_T0);
+
+    const listen = 'button[aria-label^="Слушать аккорд"]';
+    await clickInPage(page, listen);
+    await page.clock.runFor(100); // из прежнего перебора доиграли ноты 0 и 90 мс
+    await clickInPage(page, listen);
+    await page.clock.runFor(1_000); // новый перебор доиграл целиком
+
+    // Раньше второй клик не снимал очередь прежнего перебора — прозвучали
+    // оба полных: 2 + 6 + 4 = 12 нот. Теперь хвост снят: 2 + 6.
+    const total = await notes();
+    expect(total, `отыграно нот: ${total}`).toBe(8);
+  });
+
+  test('смена аккорда во время перебора обрывает ещё не начавшиеся ноты (#127)', async ({ page }) => {
+    const notes = await notesCounter(page);
+    await page.clock.install({ time: CLOCK_T0 });
+    await page.clock.pauseAt(CLOCK_T0);
+
+    await clickInPage(page, 'button[aria-label^="Слушать аккорд"]');
+    await page.clock.runFor(100); // доиграли две первые ноты
+    await clickInPage(page, '[data-testid="cc-voicing-am-open"]');
+    // Пассивный эффект (снятие очереди при смене схемы) исполняется
+    // планировщиком React вне таймеров — даём ему очередь сообщений,
+    // пока часы стоят.
+    await page.evaluate(() => new Promise<void>((resolve) => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => resolve();
+      ch.port2.postMessage(null);
+    }));
+    await page.clock.runFor(1_000);
+
+    // Раньше после перехода на Am досигрывал весь прежний перебор (6 нот).
+    // Теперь снятая очередь — остались лишь две ноты до смены аккорда.
+    const total = await notes();
+    expect(total, `отыграно нот: ${total}`).toBe(2);
+  });
+});

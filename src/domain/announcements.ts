@@ -89,12 +89,17 @@ export function chordStringStatusSpoken(status: Pick<StringTuningStatus, 'status
  */
 export function strumSummaryAnnouncement(statuses: StringTuningStatus[], stringNumbers: number[]): string {
   const measured = statuses.filter(s => s.status === 'in-tune' || s.status === 'low' || s.status === 'high');
+  if (measured.length === 0) return 'Удар разобран: ни одна струна не прозвучала';
   const tuned = measured.filter(s => s.status === 'in-tune').length;
+  // Струна, не прозвучавшая в ударе, — итог именно этого удара, поэтому
+  // входит в знаменатель (#127): «4 из 5» преуменьшала, сколько струн
+  // человек реально задел.
+  const counted = measured.length + statuses.filter(s => s.status === 'not-played').length;
   const problems = statuses
     .map((s, i) => ({ s, n: stringNumbers[i] }))
     .filter(({ s }) => s.status === 'low' || s.status === 'high' || s.status === 'not-played')
     .map(({ s, n }) => `${n}-я ${chordStringStatusSpoken(s)}`);
-  const head = `Удар разобран: в строе ${tuned} из ${measured.length}`;
+  const head = `Удар разобран: в строе ${tuned} из ${counted}`;
   return problems.length > 0 ? `${head}. ${problems.join(', ')}` : head;
 }
 

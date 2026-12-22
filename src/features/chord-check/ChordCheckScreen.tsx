@@ -69,6 +69,15 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
   );
   const [lastMatchedIndex, setLastMatchedIndex] = useState<number | null>(null);
 
+  // Актуальные статусы для подписки перебора: вызывать evaluateArpeggioNote
+  // внутри апдейтера setStringStatuses нельзя — setLastMatchedIndex в нём
+  // становится побочным эффектом апдейтера, а React вправе вызвать апдейтер
+  // дважды (#127).
+  const stringStatusesRef = useRef(stringStatuses);
+  useEffect(() => {
+    stringStatusesRef.current = stringStatuses;
+  }, [stringStatuses]);
+
   /**
    * До этого момента оценки после сброса игнорируются (D-4).
    *
@@ -85,6 +94,14 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
    * уже настроенную струну в «Высоко».
    */
   const steadyGateRef = useRef(new SteadyPitchGate());
+
+  /**
+   * Отмена запоздалого ответа диалога разрешения (#127): запрос захвата
+   * увеличивается при смене аккорда, строя, режима и сбросе — если ответ
+   * пришёл после этого, захват удара уже не нужен. Увеличивает подпись
+   * ниже (она перезапускается на те же изменения) и resetAnalysis.
+   */
+  const strumRequestRef = useRef(0);
 
   // Сброс статусов при смене аккорда или строя
   // Захват удара тоже прерывается: он записан под прежний аккорд. Раньше
@@ -106,6 +123,7 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
   }
 
   useEffect(() => {
+    strumRequestRef.current += 1;
     const gate = steadyGateRef.current;
     gate.reset();
     const unsubscribe = sharedAudioEngine.subscribe((estimate: PitchEstimate) => {
@@ -118,13 +136,16 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
       const steadyFrequency = gate.push(estimate.frequency, now);
       if (steadyFrequency === null) return;
 
-      setStringStatuses(prev => {
-        const res = evaluateArpeggioNote(steadyFrequency, selectedVoicing, tuning, prev, inTuneThreshold, a4);
-        if (res.matchedIndex !== null) {
-          setLastMatchedIndex(res.matchedIndex);
-        }
-        return res.updatedStatuses;
-      });
+      const res = evaluateArpeggioNote(
+        steadyFrequency, selectedVoicing, tuning, stringStatusesRef.current, inTuneThreshold, a4
+      );
+      // Апдейтер здесь не нужен: кадры приходят не чаще кадра, статусы
+      // всегда читаем из актуального ref (см. stringStatusesRef).
+      stringStatusesRef.current = res.updatedStatuses;
+      if (res.matchedIndex !== null) {
+        setLastMatchedIndex(res.matchedIndex);
+      }
+      setStringStatuses(res.updatedStatuses);
     });
 
     return unsubscribe;
@@ -183,10 +204,15 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
    * кнопке, а по самому удару, и длится, пока окно не заполнится звуком (#4).
    */
   const handleStartStrumCapture = async () => {
+    const request = ++strumRequestRef.current;
     if (!sharedAudioEngine.isRunning()) {
       // Раньше отказ в доступе уходил только в console.error, и кнопка просто
       // «не нажималась». Теперь причину показывает MicErrorBanner.
       await mic.start();
+      // Пока человек отвечал на диалог разрешения, аккорд или режим могли
+      // сменить (сброс выше увеличивает счётчик). Поздний ответ включает
+      // микрофон — в переборе он полезен, — но захват удара уже не нужен (#127).
+      if (request !== strumRequestRef.current) return;
       if (!sharedAudioEngine.isRunning()) return;
     }
     setCaptureProgress(0);
@@ -194,6 +220,7 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
   };
 
   const resetAnalysis = () => {
+    strumRequestRef.current += 1;
     // Запас над наблюдавшимися 250 мс: за это время окно анализатора полностью
     // промывается, а для нового щипка пауза всё равно неощутима.
     ignoreEstimatesUntilRef.current = performance.now() + RESET_SETTLE_MS;
@@ -329,8 +356,9 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
         )}
       </div>
 
-      {/* Индикатор захвата удара (Режим B) */}
-      {strumPhase === 'timeout' && (
+      {/* Индикатор захвата удара (Режим B). Баннеры относятся к удару и в
+          режиме перебора показывать нечего не должны (#127). */}
+      {analysisMode === 'strum' && strumPhase === 'timeout' && (
         <div className="banner warn" data-testid="cc-strum-timeout">
           <div>
             <b>Удар не услышан.</b>
@@ -338,12 +366,12 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
           </div>
         </div>
       )}
-      {strumPhase === 'waiting' && (
+      {analysisMode === 'strum' && strumPhase === 'waiting' && (
         <div className="panel chk-strum-waiting" data-testid="cc-strum-waiting">
           Ударьте по всем струнам — запись начнётся сама
         </div>
       )}
-      {strumPhase === 'recording' && (
+      {analysisMode === 'strum' && strumPhase === 'recording' && (
         <div className="panel chk-strum-recording">
           <div className="chk-strum-recording-title">
             Слушаю удар по струнам... {captureProgress}%
