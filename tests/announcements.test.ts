@@ -92,7 +92,33 @@ describe('strumSummaryAnnouncement', () => {
   it('перечисляет струны не в строе и не прозвучавшие по номерам', () => {
     const s = [status('low', -15), status('in-tune'), status('not-played'), status('unmeasured')];
     expect(strumSummaryAnnouncement(s, [6, 5, 4, 3])).toBe(
-      'Удар разобран: в строе 1 из 2. 6-я низко на 15 центов, 4-я не прозвучала'
+      'Удар разобран: в строе 1 из 3. 6-я низко на 15 центов, 4-я не прозвучала'
+    );
+  });
+
+  it('не прозвучавшая струна входит в знаменатель: 4 из 6, а не 4 из 5 (#127)', () => {
+    const s = [
+      status('in-tune'),
+      status('in-tune'),
+      status('not-played'),
+      status('in-tune'),
+      status('low', -8),
+      status('in-tune')
+    ];
+    expect(strumSummaryAnnouncement(s, [6, 5, 4, 3, 2, 1])).toBe(
+      'Удар разобран: в строе 4 из 6. 4-я не прозвучала, 2-я низко на 8 центов'
+    );
+  });
+
+  it('ни одна струна не прозвучала — без «0 из 0» (#127)', () => {
+    const s = [status('not-played'), status('not-played'), status('not-played')];
+    expect(strumSummaryAnnouncement(s, [6, 5, 4])).toBe('Удар разобран: ни одна струна не прозвучала');
+  });
+
+  it('глушённые и отдельно не измеряемые струны в знаменатель не входят', () => {
+    const s = [status('muted'), status('unmeasured'), status('in-tune'), status('low', -25)];
+    expect(strumSummaryAnnouncement(s, [6, 5, 4, 3])).toBe(
+      'Удар разобран: в строе 1 из 2. 3-я низко на 25 центов'
     );
   });
 });
