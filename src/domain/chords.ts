@@ -543,7 +543,12 @@ export function detectChordFromFrets(frets: (number | 'x')[], tuning: Tuning, ca
 
       if (isSubset && hasAllKeyNotes) {
         const isBassRoot = rootIndex === bassPitchClass;
-        const score = (uniquePitchClasses.length === formulaPcs.length ? 10 : 5) + (isBassRoot ? 4 : 0);
+        // Из неполных совпадений предпочитаем формулу, добавляющую меньше всего
+        // звучащих здесь ступеней: без септимы это add9, а не доминантсептаккорд 9 (#132).
+        const missing = formulaPcs.filter(pc => !uniquePitchClasses.includes(pc)).length;
+        const score =
+          (uniquePitchClasses.length === formulaPcs.length ? 10 : 5 - (missing - 1)) +
+          (isBassRoot ? 4 : 0);
         if (score > bestScore) {
           bestScore = score;
           bestMatch = { root, formula, isBassRoot };
