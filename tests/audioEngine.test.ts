@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AudioEngineStatus } from '../src/audio/audioEngine';
 import { AudioEngine, CAPTURE_LENGTH, MicInterruptedError } from '../src/audio/audioEngine';
 import { acquireAudioContext } from '../src/audio/context';
+import { ANALYSIS_LENGTH, decimationFactor } from '../src/audio/dsp';
 
 /**
  * Модульные тесты жизненного цикла микрофона (#8).
@@ -34,7 +35,13 @@ class FakeTrack extends EventTarget {
 }
 
 class FakeStream {
-  readonly tracks = [new FakeTrack()];
+  readonly tracks: FakeTrack[];
+
+  /** Пустой список дорог — как у беззвучного виртуального микрофона. */
+  constructor(tracks: FakeTrack[] = [new FakeTrack()]) {
+    this.tracks = tracks;
+  }
+
   getTracks(): FakeTrack[] { return this.tracks; }
   getAudioTracks(): FakeTrack[] { return this.tracks; }
 }
@@ -53,9 +60,13 @@ class FakeAudioContext extends EventTarget {
   static instances: FakeAudioContext[] = [];
   /** Сбой при создании графа — для проверки освобождения ресурсов. */
   static failSourceCreation = false;
+  /** Частота дискретизации новых контекстов — для проверки прореживания. */
+  static sampleRate = 48000;
 
   state: 'running' | 'suspended' | 'closed' = 'running';
-  readonly sampleRate = 48000;
+  readonly sampleRate = FakeAudioContext.sampleRate;
+  /** Старые Safari меняют состояние, не присылая `statechange`. */
+  silentStateChanges = false;
   readonly analysers: FakeAnalyser[] = [];
   suspendCalls = 0;
 
@@ -67,6 +78,7 @@ class FakeAudioContext extends EventTarget {
   private changeState(next: FakeAudioContext['state']): void {
     if (this.state === next) return;
     this.state = next;
+    if (this.silentStateChanges) return;
     // Браузер сообщает о смене состояния асинхронно.
     queueMicrotask(() => this.dispatchEvent(new Event('statechange')));
   }
@@ -128,6 +140,20 @@ const flush = async () => {
   for (let i = 0; i < 5; i++) await Promise.resolve();
 };
 
+/** Кадры цикла анализа копятся в массив — так тест прокручивает их сам. */
+function captureFrames(): FrameRequestCallback[] {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => frames.push(cb)));
+  return frames;
+}
+
+/** Прокручивает ближайший кадр; новые кадры, снятые с цикла, отбрасываются. */
+function runFrame(frames: FrameRequestCallback[]): void {
+  const cb = frames.shift();
+  frames.length = 0;
+  cb?.(0);
+}
+
 type FakeDocument = EventTarget & { hidden: boolean };
 
 let getUserMedia: ReturnType<typeof vi.fn>;
@@ -141,6 +167,7 @@ function setHidden(hidden: boolean): void {
 beforeEach(() => {
   FakeAudioContext.instances = [];
   FakeAudioContext.failSourceCreation = false;
+  FakeAudioContext.sampleRate = 48000;
   getUserMedia = vi.fn(async () => new FakeStream());
   fakeDocument = Object.assign(new EventTarget(), { hidden: false });
 
@@ -280,6 +307,16 @@ describe('AudioEngine: запуск', () => {
     expect(lastContext().state).toBe('closed');
     expect(engine.getState()).toBe('error');
     expect(engine.getStatus().error?.name).toBe('NotAllowedError');
+  });
+
+  it('устаревший PermissionDeniedError — это отказ, второй запрос не нужен (#125)', async () => {
+    getUserMedia.mockRejectedValue(domError('PermissionDeniedError', 'Permission denied'));
+    const engine = new AudioEngine();
+
+    await expect(engine.start()).rejects.toThrow('Permission denied');
+
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(engine.getStatus().error?.name).toBe('PermissionDeniedError');
   });
 
   it('неподдержанные ограничения — повтор с простым запросом', async () => {
@@ -491,5 +528,142 @@ describe('AudioEngine: собственный звук', () => {
     const captured = engine.getRecentSamples();
     expect(captured?.samples.length).toBe(CAPTURE_LENGTH);
     expect(engine.getCaptureWindowMs()).toBeCloseTo((CAPTURE_LENGTH / captured!.sampleRate) * 1000, 6);
+  });
+
+  it('suppressFor(NaN) не отключает подавление навсегда (#125)', async () => {
+    const engine = new AudioEngine();
+    await engine.start();
+
+    engine.suppressFor(Number.NaN);
+    expect(engine.isSuppressed()).toBe(false);
+
+    engine.suppressFor(1000);
+    expect(engine.isSuppressed()).toBe(true);
+    engine.stop();
+  });
+});
+
+describe('AudioEngine: цикл анализа (#125)', () => {
+  it('с подписчиком кадр снимает данные с анализатора', async () => {
+    const frames = captureFrames();
+    const engine = new AudioEngine();
+    await engine.start();
+    engine.subscribe(() => {});
+    const time = vi.spyOn(lastContext().analysers[0], 'getFloatTimeDomainData');
+
+    runFrame(frames);
+    expect(time).toHaveBeenCalledTimes(1);
+    engine.stop();
+  });
+
+  // Снимать окно с анализатора, считать БПФ и искать тон нужно только тем, кто
+  // эти оценки слушает: на вкладках «Гриф» или «Ритм» подписчиков нет, а
+  // 30 раз в секунду работа шла впустую.
+  it('без подписчиков анализатор не опрашивается, цикл остаётся жив', async () => {
+    const frames = captureFrames();
+    const engine = new AudioEngine();
+    await engine.start();
+    const analyser = lastContext().analysers[0];
+    const time = vi.spyOn(analyser, 'getFloatTimeDomainData');
+    const freq = vi.spyOn(analyser, 'getFloatFrequencyData');
+
+    runFrame(frames);
+    expect(time).not.toHaveBeenCalled();
+    expect(freq).not.toHaveBeenCalled();
+    expect(frames.length).toBeGreaterThan(0);
+    engine.stop();
+  });
+
+  it('пока звучит собственный эталон, анализатор не опрашивается', async () => {
+    const frames = captureFrames();
+    const engine = new AudioEngine();
+    await engine.start();
+    engine.subscribe(() => {});
+    engine.suppressFor(1000);
+    const time = vi.spyOn(lastContext().analysers[0], 'getFloatTimeDomainData');
+
+    runFrame(frames);
+    expect(time).not.toHaveBeenCalled();
+    engine.stop();
+  });
+});
+
+describe('AudioEngine: закрытый контекст и мёртвые дорожки (#125)', () => {
+  it('контекст закрылся без statechange — обрыв, а не зависание в paused', async () => {
+    const engine = new AudioEngine();
+    await engine.start();
+    const ctx = lastContext();
+    const stream = await lastStream();
+    ctx.silentStateChanges = true;
+    ctx.externalState('closed');
+    expect(engine.getState()).toBe('running');
+
+    // Старый Safari не даёт statechange — сверяемся при любом удобном случае.
+    setHidden(false);
+    await flush();
+
+    expect(engine.getState()).toBe('error');
+    expect((engine.getStatus().error as MicInterruptedError).reason).toBe('closed');
+    // Системный индикатор записи должен погаснуть, а не гореть на паузе.
+    expect(stream.tracks.every(t => t.stopped)).toBe(true);
+    expect(engine.isCapturing()).toBe(false);
+  });
+
+  it('start() на закрытом контексте — обрыв, а не вечная пауза', async () => {
+    const engine = new AudioEngine();
+    await engine.start();
+    const ctx = lastContext();
+    ctx.silentStateChanges = true;
+    ctx.externalState('closed');
+
+    await engine.start();
+
+    expect(engine.getState()).toBe('error');
+    expect((engine.getStatus().error as MicInterruptedError).reason).toBe('closed');
+  });
+
+  it('поток без аудиодорожек — обрыв, а не «работа» в тишине', async () => {
+    getUserMedia.mockResolvedValueOnce(new FakeStream([]));
+    const engine = new AudioEngine();
+
+    await engine.start();
+
+    expect(engine.getState()).toBe('error');
+    expect((engine.getStatus().error as MicInterruptedError).reason).toBe('ended');
+    expect(engine.isCapturing()).toBe(false);
+    expect(lastContext().state).toBe('closed');
+  });
+
+  it('дорожка завершилась до подписки на события — обрыв, а не тишина', async () => {
+    const stream = new FakeStream();
+    stream.tracks[0].readyState = 'ended';
+    getUserMedia.mockResolvedValueOnce(stream);
+    const engine = new AudioEngine();
+
+    await engine.start();
+
+    expect(engine.getState()).toBe('error');
+    expect((engine.getStatus().error as MicInterruptedError).reason).toBe('ended');
+    expect(stream.tracks.every(t => t.stopped)).toBe(true);
+  });
+});
+
+describe('AudioEngine: окно анализатора при прореживании (#125)', () => {
+  it('fftSize — степень двойки и при decimation = 3', async () => {
+    FakeAudioContext.sampleRate = 144_000;
+    const engine = new AudioEngine();
+
+    await engine.start();
+
+    const ctx = lastContext();
+    expect(ctx.sampleRate).toBe(144_000);
+    // decimationFactor(144 000) = 3, а 4096 · 2 · 3 = 24576 — не степень
+    // двойки: настоящий AnalyserNode бросает на таком fftSize IndexSizeError.
+    expect(decimationFactor(ctx.sampleRate)).toBe(3);
+    const fftSize = ctx.analysers[0].fftSize;
+    expect(Number.isInteger(Math.log2(fftSize))).toBe(true);
+    expect(fftSize).toBeGreaterThanOrEqual(ANALYSIS_LENGTH * 2);
+    expect(fftSize).toBeLessThanOrEqual(32768);
+    engine.stop();
   });
 });
