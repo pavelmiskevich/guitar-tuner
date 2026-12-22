@@ -13,7 +13,8 @@ import {
   Flame,
   Award,
   Sparkles,
-  HelpCircle
+  HelpCircle,
+  Play
 } from 'lucide-react';
 import { STORAGE_KEYS, readNumberSetting, writeSetting } from '../../domain/storage';
 import { LiveRegion } from '../../ui/LiveRegion';
@@ -191,9 +192,31 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
     return unsubscribe;
   }, [answerMode, gameMode, latestRef]);
 
+  /**
+   * Отменяет незавершённый запрос микрофона: если человек передумал (вернулся
+   * на кнопки, сменил режим игры) или экран размонтирован, поздний ответ
+   * getUserMedia не должен сам включать «Игру на гитаре».
+   */
+  const guitarRequest = useRef(0);
+
+  useEffect(() => {
+    guitarRequest.current += 1;
+  }, [gameMode]);
+
+  useEffect(
+    () => () => {
+      guitarRequest.current += 1;
+    },
+    [],
+  );
+
   const enableGuitarAnswers = async () => {
     setGuitarRequested(true);
-    if (await mic.start()) setAnswerMode('guitar');
+    const request = ++guitarRequest.current;
+    if (!(await mic.start())) return;
+    // Ответ пришёл, только если за время диалога разрешения ничего не изменили.
+    if (guitarRequest.current !== request) return;
+    setAnswerMode('guitar');
   };
 
   // Микрофон выключили из шапки или поток оборвался: ответ игрой больше
@@ -277,15 +300,33 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
           <SegmentedControl
             label="Способ ответа"
             value={answerMode}
-            onChange={(mode) => (mode === 'guitar' ? enableGuitarAnswers() : setAnswerMode('buttons'))}
+            onChange={(mode) => {
+              // Отменяем незавершённый запрос микрофона до смены способа ответа.
+              guitarRequest.current += 1;
+              if (mode === 'guitar') void enableGuitarAnswers();
+              else setAnswerMode('buttons');
+            }}
             options={[
               { value: 'buttons', label: 'Кнопками', testId: 'et-input-buttons' },
               { value: 'guitar', label: 'Игрой на гитаре', testId: 'et-input-guitar' }
             ]}
           />
-          {answerMode === 'guitar' && mic.isOn && (
+          {answerMode === 'guitar' && mic.isOn && !mic.isPaused && (
             <span data-testid="et-guitar-hint" className="ear-guitar-hint">
               {gameMode === 'string' ? 'Сыграйте открытую струну' : 'Сыграйте услышанную ноту'}
+            </span>
+          )}
+          {answerMode === 'guitar' && mic.isPaused && (
+            <span className="ear-guitar-hint ear-guitar-hint--paused" data-testid="et-mic-paused">
+              Микрофон на паузе — игра не засчитывается
+              <button
+                className="btn btn-ghost btn-sm"
+                data-testid="et-mic-resume"
+                onClick={() => void mic.start()}
+                title="Продолжить анализ"
+              >
+                <Play size={14} /> Продолжить
+              </button>
             </span>
           )}
         </div>
