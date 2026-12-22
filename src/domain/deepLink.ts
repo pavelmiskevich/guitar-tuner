@@ -39,6 +39,18 @@ const VIEW_MODES: FretboardViewMode[] = ['explore', 'scales', 'chords'];
 const MAX_FRET = 24;
 const DEFAULT_FRET_RANGE = { from: 0, to: 15 };
 
+/**
+ * Диапазоны ладов, доступные на экране грифа (#129). Селектор «Лады» и разбор
+ * ссылки берут этот же список: ссылка не может принести диапазон, который
+ * получатель не увидел бы в интерфейсе.
+ */
+export const FRET_RANGE_PRESETS: { from: number; to: number; label: string }[] = [
+  { from: 0, to: 12, label: '0–12 лады' },
+  { from: 0, to: 15, label: '0–15 лады' },
+  { from: 0, to: 24, label: '0–24 лада (Полный)' },
+  { from: 5, to: 12, label: '5–12 лады (Боксы)' },
+];
+
 /** Ссылки старого формата всегда несли mode= — по нему узнаём гриф без tab=. */
 const LEGACY_FRETBOARD_KEY = 'mode';
 
@@ -100,19 +112,24 @@ export function decodeFretboardHash(hash: string): DecodedFretboardState {
   const frets = parseFrets(params.get('frets'));
   if (frets) state.customFrets = frets;
 
+  const range = parseRange(params.get('range'));
+  if (range) state.fretRange = range;
+
   const capoRaw = params.get('capo');
   if (capoRaw === 'none') {
     state.capo = null;
   } else {
     const capo = parseIntStrict(capoRaw);
-    if (capo !== null && capo >= 0 && capo <= MAX_FRET) state.capo = capo === 0 ? null : capo;
+    // Капо за последним видимым ладом (#129): за ним нет ни одной ячейки —
+    // гриф теряет клавиатурную точку входа, а затенение сворачивает к порожку.
+    // Такое капо отбрасываем; диапазон до начала остаётся допустим (капо просто
+    // не рисуется).
+    const toFret = range?.to ?? DEFAULT_FRET_RANGE.to;
+    if (capo !== null && capo >= 0 && capo <= toFret) state.capo = capo === 0 ? null : capo;
   }
 
   const left = params.get('left');
   if (left === '1' || left === '0') state.leftHanded = left === '1';
-
-  const range = parseRange(params.get('range'));
-  if (range) state.fretRange = range;
 
   const labels = params.get('labels');
   if (labels === 'note' || labels === 'degree') state.labelMode = labels;
@@ -140,12 +157,16 @@ function parseFrets(raw: string | null): (number | 'x')[] | null {
 
 function parseRange(raw: string | null): { from: number; to: number } | null {
   if (!raw) return null;
-  const [fromRaw, toRaw] = raw.split('-');
-  const from = parseIntStrict(fromRaw ?? null);
-  const to = parseIntStrict(toRaw ?? null);
+  // Строго два сегмента: «0-15-garbage» — некорректный ввод, а не диапазон.
+  const parts = raw.split('-');
+  if (parts.length !== 2) return null;
+  const from = parseIntStrict(parts[0]);
+  const to = parseIntStrict(parts[1]);
   if (from === null || to === null) return null;
-  if (from < 0 || to > MAX_FRET || from >= to) return null;
-  return { from, to };
+  // Только диапазоны из списка селектора — иначе ссылка рисует гриф,
+  // который нечем показать в интерфейсе (#129).
+  const preset = FRET_RANGE_PRESETS.find((p) => p.from === from && p.to === to);
+  return preset ? { from: preset.from, to: preset.to } : null;
 }
 
 /** Вкладка из ссылки. Ссылки старого формата (без tab=) означают гриф. */

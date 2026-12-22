@@ -284,3 +284,73 @@ test.describe('гриф', () => {
     await expect(page.getByTestId('header-subtitle')).toContainText('Drop C');
   });
 });
+
+test.describe('гриф: каподастр и подпись CAPO из ссылки (#129)', () => {
+  // Состояние из хэша читается при монтировании экрана — перезагружаем страницу,
+  // вкладку открывает сам параметр tab=.
+  const openWithHash = async (page: import('@playwright/test').Page, hash: string) => {
+    await page.goto(`/#${hash}`);
+    await page.reload();
+    await expect(page.getByTestId('fretboard-svg')).toBeVisible();
+  };
+
+  test('капо за последним видимым ладом отбрасывается, гриф остаётся управляем', async ({ page }) => {
+    await openWithHash(page, 'tab=fretboard&mode=explore&capo=17');
+
+    await expect(page.getByTestId('fb-capo')).toHaveValue('none');
+    const svg = page.getByTestId('fretboard-svg');
+    // Раз каподастра нет — нет и затенения, свернутого к порожку.
+    await expect(svg.getByTestId('fb-behind-capo')).toHaveCount(0);
+    // Roving tabindex: ровно одна точка входа с клавиатуры.
+    await expect(svg.locator('[tabindex="0"]')).toHaveCount(1);
+  });
+
+  test('капо внутри диапазона из ссылки виден в селекторе, сужение диапазона его снимает', async ({ page }) => {
+    await openWithHash(page, 'tab=fretboard&mode=explore&capo=17&range=0-24');
+    await expect(page.getByTestId('fb-capo')).toHaveValue('17');
+
+    await page.getByTestId('fb-range').selectOption('0-12');
+    await expect(page.getByTestId('fb-capo')).toHaveValue('none');
+    await expect(page.getByTestId('fretboard-svg').locator('[tabindex="0"]')).toHaveCount(1);
+  });
+
+  test('диапазон из ссылки строго из списка селектора', async ({ page }) => {
+    await openWithHash(page, 'tab=fretboard&mode=explore&range=5-12-garbage');
+    await expect(page.getByTestId('fb-range')).toHaveValue('0-15');
+
+    await openWithHash(page, 'tab=fretboard&mode=explore&range=3-10');
+    await expect(page.getByTestId('fb-range')).toHaveValue('0-15');
+  });
+
+  test('подпись CAPO целиком в картинке и не зависит от темы', async ({ page }) => {
+    await openWithHash(page, 'tab=fretboard&mode=explore&capo=3');
+    const label = page.getByTestId('fb-capo-label');
+    await expect(label).toHaveCount(1);
+
+    // Верх букв не должен выходить за верхний край viewBox — раньше базовая
+    // линия стояла на y = 4 и половина высоты букв обрезалась.
+    const geometry = await label.evaluate((el) => {
+      const text = el as unknown as SVGTextElement;
+      const svg = text.closest('svg') as SVGSVGElement;
+      const [, minY] = (svg.getAttribute('viewBox') ?? '0 0 0 0').split(/[\s,]+/).map(Number);
+      return { top: text.getBBox().y, minY };
+    });
+    expect(geometry.top).toBeGreaterThanOrEqual(geometry.minY);
+
+    // Гриф всегда тёмный, а var(--ink-050) в дневной теме становится чёрным —
+    // подпись берётся из палитры грифа и обязана оставаться светлой.
+    const switchToDay = async () => {
+      await page.getByTestId('settings-open').click();
+      await page.getByTestId('settings-theme-day').click();
+      await page.getByTestId('settings-close').click();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'day');
+    };
+    await switchToDay();
+
+    const lightness = await label.evaluate((el) => {
+      const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(getComputedStyle(el).fill);
+      return m ? Number(m[1]) + Number(m[2]) + Number(m[3]) : -1;
+    });
+    expect(lightness).toBeGreaterThan(450);
+  });
+});

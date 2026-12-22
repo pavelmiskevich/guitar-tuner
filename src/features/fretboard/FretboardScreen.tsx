@@ -4,7 +4,7 @@ import type { NoteName, NotationSystem } from '../../domain/notes';
 import { NOTE_NAMES, formatNoteName } from '../../domain/notes';
 import { SCALES, getScaleNotes } from '../../domain/scales';
 import type { FretboardShareState } from '../../domain/deepLink';
-import { buildShareUrl, decodeFretboardHash, encodeFretboardHash, urlWithHash } from '../../domain/deepLink';
+import { buildShareUrl, decodeFretboardHash, encodeFretboardHash, urlWithHash, FRET_RANGE_PRESETS } from '../../domain/deepLink';
 import { detectChordFromFrets, getVoicingsForTuning, voicingLibraryKind } from '../../domain/chords';
 import { getFretNote, physicalFret, fretFromCapo } from '../../domain/fretboard';
 import type { HighlightedNote } from './FretboardSVG';
@@ -360,6 +360,10 @@ export const FretboardScreen: React.FC<FretboardScreenProps> = ({
               {[1, 2, 3, 4, 5, 6, 7].map(f => (
                 <option key={f} value={f}>Лад {f}</option>
               ))}
+              {/* Ссылка может нести капо выше 7-го лада (вплоть до конца
+                  диапазона) — держим для него вариант, чтобы <select> не
+                  сбрасывался на «Без капо» вразрез с картинкой (#129). */}
+              {capo !== null && capo > 7 && <option value={capo}>Лад {capo}</option>}
             </select>
           </div>
 
@@ -372,13 +376,15 @@ export const FretboardScreen: React.FC<FretboardScreenProps> = ({
               onChange={(e) => {
                 const [from, to] = e.target.value.split('-').map(Number);
                 setFretRange({ from, to });
+                // Капо за последним видимым ладом оставило бы гриф без
+                // клавиатурной точки входа — снимаем его при сужении (#129).
+                if (capo !== null && capo > to) setCapo(null);
               }}
               className="fbs-select fbs-select-sm"
             >
-              <option value="0-12">0–12 лады</option>
-              <option value="0-15">0–15 лады</option>
-              <option value="0-24">0–24 лада (Полный)</option>
-              <option value="5-12">5–12 лады (Боксы)</option>
+              {FRET_RANGE_PRESETS.map((r) => (
+                <option key={`${r.from}-${r.to}`} value={`${r.from}-${r.to}`}>{r.label}</option>
+              ))}
             </select>
           </div>
 
