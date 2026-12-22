@@ -147,7 +147,9 @@ export const FretboardSVG: React.FC<FretboardSVGProps> = ({
         role="group"
         aria-label={`Гриф, строй ${tuning.name}`}
         aria-describedby={describedBy}
-        viewBox={`0 0 ${width} ${height}`}
+        // Верхние 12 единиц оставлены подписи CAPO N: базовая линия текста на
+        // y = 4 без запаса обрезала бы верх букв (#129).
+        viewBox={`0 -12 ${width} ${height + 12}`}
         style={{
           width: '100%',
           minWidth: orientation === 'horizontal' ? '700px' : '320px',
@@ -331,9 +333,12 @@ export const FretboardSVG: React.FC<FretboardSVGProps> = ({
             />
             <text
               aria-hidden="true"
+              data-testid="fb-capo-label"
               x={getFretX(capo)}
               y={4}
-              fill="var(--ink-050)"
+              // Цвет из палитры порожков, а не var(--ink-050): фон грифа
+              // остаётся тёмным и в дневной теме, где тот токен чёрный (#129).
+              fill="#CDC9EE"
               fontSize="9"
               fontWeight="900"
               textAnchor="middle"

@@ -191,6 +191,34 @@ describe('Deep link: разбор состояния грифа', () => {
   });
 });
 
+describe('Deep link: диапазон ладов и каподастр согласованы (#129)', () => {
+  it('не принимает испорченный формат диапазона', () => {
+    expect(decodeFretboardHash('range=0-15-garbage').fretRange).toBeUndefined();
+    expect(decodeFretboardHash('range=5-').fretRange).toBeUndefined();
+  });
+
+  it('принимает только диапазоны, которые есть у селектора грифа', () => {
+    // range=3-10 синтаксически корректен, но на экране его показать нечем —
+    // селектор «Лады» рассинхронизировался бы с картинкой.
+    expect(decodeFretboardHash('range=3-10').fretRange).toBeUndefined();
+    expect(decodeFretboardHash('range=5-12').fretRange).toEqual({ from: 5, to: 12 });
+  });
+
+  it('принимает каподастр только внутри видимого диапазона', () => {
+    // Капо за последним видимым ладом лишает гриф клавиатурной точки входа,
+    // а затенение за каподастром сворачивает к порожку.
+    expect(decodeFretboardHash('capo=17').capo).toBeUndefined(); // диапазон по умолчанию 0–15
+    expect(decodeFretboardHash('capo=13&range=5-12').capo).toBeUndefined();
+    expect(decodeFretboardHash('capo=17&range=0-24').capo).toBe(17);
+    expect(decodeFretboardHash('capo=12&range=0-12').capo).toBe(12); // последний лад — ячейка входа остаётся
+  });
+
+  it('каподастр до начала диапазона остаётся допустимым', () => {
+    // Прежнее поведение: капо раньше fromFret не рисуют, но строит он не ниже.
+    expect(decodeFretboardHash('capo=2&range=5-12').capo).toBe(2);
+  });
+});
+
 describe('Deep link: вкладка и строй', () => {
   it('читает вкладку из хэша', () => {
     expect(parseTabFromHash('#tab=fretboard&root=A')).toBe('fretboard');
