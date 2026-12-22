@@ -227,7 +227,8 @@ button {
 .schip {
   min-width: 0;
   width: 100%;
-  height: 52px;
+  height: auto;
+  min-height: 52px;
   border-radius: var(--r-md);
   border: var(--hairline) solid var(--ink-700);
   background: var(--ink-800);
@@ -240,7 +241,11 @@ button {
   font-weight: 700;
   cursor: pointer;
   transition: border-color var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease), color var(--t-base);
-  padding: 2px 4px;
+  /* Отступ сверху оставляет место уголку эталона (зона нажатия 24 px), чтобы
+     кружок не залезал на подпись ноты; overflow режет длинные имена
+     сольфеджио вместо налазания на соседние чипы (#130). */
+  padding: 22px 4px 6px;
+  overflow: hidden;
 }
 
 .schip small {

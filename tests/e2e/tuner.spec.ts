@@ -574,3 +574,53 @@ test.describe('спектр гармоник без кадров (#128)', () => 
     }).toPass({ timeout: 3_000 });
   });
 });
+
+test.describe('тюнер: чипы 12-струнного строя и цвет ноты после тишины (#130)', () => {
+  test('12-струнный строй переносит чипы в две строки, эталон не закрывает ноту', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto('/#tab=tuner&tuning=12-string-std');
+    await expect(page.getByTestId('string-chip-12')).toBeVisible();
+
+    const top = (n: number) =>
+      page.getByTestId(`string-chip-${n}`).evaluate((el) => el.getBoundingClientRect().top);
+    // 12 чипов в одну строку дают ячейку ~23 px. Чипы обязаны переноситься,
+    // причём в ряд не уже шести — иначе эталон перекрывает подпись. Порядок
+    // обхода струн справа налево, поэтому сравниваем расстояние по модулю.
+    expect(Math.abs((await top(7)) - (await top(1)))).toBeGreaterThan(20);
+    expect(Math.abs((await top(12)) - (await top(7)))).toBeLessThan(2);
+    expect(Math.abs((await top(6)) - (await top(1)))).toBeLessThan(2);
+
+    // Зона нажатия кнопки эталона не должна залезать на подпись ноты чипа.
+    const overlap = await page.getByTestId('string-chip-1').evaluate((chip) => {
+      const label = chip.querySelector('span:not(.sr-only)')!.getBoundingClientRect();
+      const dot = chip.parentElement!.querySelector('.schip-ref-dot')!.getBoundingClientRect();
+      const w = Math.min(label.right, dot.right) - Math.max(label.left, dot.left);
+      const h = Math.min(label.bottom, dot.bottom) - Math.max(label.top, dot.top);
+      return w > 0 && h > 0 ? w * h : 0;
+    });
+    expect(overlap).toBe(0);
+
+    // Подпись не должна вылезать за границы чипа на соседние струны.
+    const fits = await page.getByTestId('string-chip-12').evaluate((chip) => {
+      const outer = chip.getBoundingClientRect();
+      const label = chip.querySelector('span:not(.sr-only)')!.getBoundingClientRect();
+      return label.left >= outer.left - 0.5 && label.right <= outer.right + 0.5;
+    });
+    expect(fits).toBe(true);
+  });
+
+  test('после затухания в тишину крупная нота гаснет вместе со шкалой', async ({ page }) => {
+    await page.goto('/');
+    await startMic(page);
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), centsOff('E2', -20));
+    await expect(page.getByTestId('tuner-action')).toContainText('ПОДТЯНУТЬ', { timeout: 12_000 });
+    const note = page.getByTestId('tuner-note');
+    await expect(note).toHaveClass(/tun-note-name--(near|off)/);
+
+    await page.evaluate(() => window.__fakeMic.silence());
+    // Затухание в коде — 1200 мс: после него шкала, аура и плашка уже
+    // нейтральны, но крупная нота держала прежний цвет.
+    await expect(page.getByTestId('tuner-action')).toContainText('Сыграйте струну', { timeout: 5_000 });
+    await expect(note).not.toHaveClass(/tun-note-name--(in|near|off)/);
+  });
+});
