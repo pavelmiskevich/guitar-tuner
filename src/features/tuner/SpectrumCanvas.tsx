@@ -1,6 +1,5 @@
 import React, { useEffect, useRef } from 'react';
 import { sharedAudioEngine } from '../../audio/audioEngine';
-import { useLatest } from '../../ui/useLatest';
 import { computeSpectrumBars, SPECTRUM_BARS } from '../../audio/spectrumBars';
 
 interface SpectrumCanvasProps {
@@ -22,8 +21,11 @@ const STRONG_LEVEL = 60;
  */
 export const SpectrumCanvas: React.FC<SpectrumCanvasProps> = ({ dimmed }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const dimmedRef = useLatest(dimmed);
 
+  // Эффект перезапускается вместе с состоянием микрофона: без кадров из
+  // подписки draw() не вызывался вовсе, и холст замерзал на полной высоте
+  // с яркой alpha (#128). На свежий монтаж (dimmed=true) levels пусты —
+  // рисуется погасшее состояние, а data-levels обнуляется.
   useEffect(() => {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
@@ -55,7 +57,7 @@ export const SpectrumCanvas: React.FC<SpectrumCanvasProps> = ({ dimmed }) => {
       }
       readColors();
       ctx.clearRect(0, 0, width, height);
-      ctx.globalAlpha = dimmedRef.current ? 0.2 : 0.85;
+      ctx.globalAlpha = dimmed ? 0.2 : 0.85;
       const gap = GAP_PX * dpr;
       const barWidth = (width - gap * (SPECTRUM_BARS - 1)) / SPECTRUM_BARS;
       for (let i = 0; i < SPECTRUM_BARS; i++) {
@@ -79,8 +81,26 @@ export const SpectrumCanvas: React.FC<SpectrumCanvasProps> = ({ dimmed }) => {
       draw();
       showLevels();
     });
-    return unsubscribe;
-  }, [dimmedRef]);
+
+    // Смена темы меняет CSS-переменные, но читаются они только в draw() —
+    // без кадров (микрофон выключен) холст оставался в прежних цветах (#128).
+    const themeWatcher = new MutationObserver(() => draw());
+    themeWatcher.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
+
+    // Геометрия буфера холста (device-пиксели) синхронизируется только в
+    // draw(): resize при выключенном микрофоне холст не задевал (#128).
+    const resizeWatcher = new ResizeObserver(() => draw());
+    resizeWatcher.observe(canvas);
+
+    return () => {
+      unsubscribe();
+      themeWatcher.disconnect();
+      resizeWatcher.disconnect();
+    };
+  }, [dimmed]);
 
   return (
     <canvas

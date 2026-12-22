@@ -490,3 +490,87 @@ test.describe('тюнер', () => {
     await expect(page.getByTestId('tuner-target')).toContainText('73.4 Гц', { timeout: 8_000 });
   });
 });
+
+test.describe('спектр гармоник без кадров (#128)', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/');
+  });
+
+  // Включает микрофон, подаёт E2 и раскрывает спектр; ждёт заметных столбиков
+  // и возвращает читатель уровней из data-levels.
+  async function showSpectrumWithBars(page: import('@playwright/test').Page) {
+    await startMic(page);
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('E2'));
+    await page.getByTestId('spectrum-toggle').click();
+    const levels = async () =>
+      ((await page.getByTestId('spectrum-canvas').getAttribute('data-levels')) ?? '')
+        .split(',')
+        .filter(Boolean)
+        .map(Number);
+    await expect(async () => {
+      expect(Math.max(...(await levels()))).toBeGreaterThanOrEqual(40);
+    }).toPass({ timeout: 8_000 });
+    return levels;
+  }
+
+  test('выключение микрофона гасит столбики, а не замораживает их на полной высоте (#128)', async ({ page }) => {
+    const levels = await showSpectrumWithBars(page);
+    await page.getByTitle('Остановить микрофон').click(); // микрофон выключен: кадры встают
+
+    // Раньше без кадров draw() не вызывался: столбики замирали на полной
+    // высоте, а data-levels хранил последние показания.
+    await expect(async () => {
+      const current = await levels();
+      expect(current).toHaveLength(32);
+      expect(Math.max(...current), `максимальный уровень: ${Math.max(...current)}`).toBe(0);
+    }).toPass({ timeout: 3_000 });
+  });
+
+  test('смена темы без кадров перекрашивает холст (#128)', async ({ page }) => {
+    await showSpectrumWithBars(page);
+    await page.getByTitle('Остановить микрофон').click();
+
+    // Левый нижний пиксель самого левого столбика: его заливка — из токенов
+    // темы (--brand/--sig-in). Метка на элементе сторожит от подмены холста.
+    const pixel = () =>
+      page.evaluate(() => {
+        const canvas = document.querySelector('[data-testid="spectrum-canvas"]') as HTMLCanvasElement;
+        const data = canvas.getContext('2d')!.getImageData(2, canvas.height - 2, 1, 1).data;
+        return `${[data[0], data[1], data[2]].join(',')}:${canvas.dataset.noremount === '1' ? 'same' : 'gone'}`;
+      });
+    await page.getByTestId('spectrum-canvas').evaluate((c: HTMLElement) => (c.dataset.noremount = '1'));
+    const before = await pixel();
+    expect(before).toContain(':same');
+
+    await page.getByTestId('settings-open').click();
+    await page.getByTestId('settings-theme-day').click();
+    await page.getByTestId('settings-close').click();
+
+    // В дневной теме свои --brand/--sig-in. Раньше без кадров перерисовки
+    // не случалось — холст сохранял ночные цвета и alpha заморозки.
+    await expect(async () => {
+      const now = await pixel();
+      expect(now, 'пиксель холста до и после смены темы').toContain(':same');
+      expect(now.split(':')[0], 'пиксель холста после смены темы').not.toBe(before.split(':')[0]);
+    }).toPass({ timeout: 3_000 });
+  });
+
+  test('изменение размера окна без кадров обновляет геометрию холста (#128)', async ({ page }) => {
+    await showSpectrumWithBars(page);
+    await page.getByTitle('Остановить микрофон').click();
+
+    const width = () =>
+      page.getByTestId('spectrum-canvas').evaluate((c: HTMLCanvasElement) => c.width);
+    const before = await width();
+    expect(before).toBeGreaterThan(0);
+
+    // Ширина буфера холста синхронизировалась только в draw() — без кадров
+    // холст оставался в геометрии прежнего размера. 500 px — уже предела
+    // ширины приложения (520 px), поэтому layout-размер холста меняется.
+    await page.setViewportSize({ width: 500, height: 700 });
+    await expect(async () => {
+      const current = await width();
+      expect(current, `ширина холста: ${current}, было ${before}`).not.toBe(before);
+    }).toPass({ timeout: 3_000 });
+  });
+});
