@@ -104,6 +104,13 @@ describe('Domain: Scales & Chord Identification', () => {
     const detectedG = detectChordFromFrets([3, 2, 0, 0, 0, 3], DEFAULT_TUNING);
     expect(detectedG).toBe('G');
   });
+
+  it('различает add9 без квинты и доминантсептаккорд 9 (#132)', () => {
+    // Cadd9(no5): x 3 2 x 3 0 → ноты C, E, D, септимы Bb нет — не C9
+    expect(detectChordFromFrets(['x', 3, 2, 'x', 3, 0], DEFAULT_TUNING)).toBe('Cadd9');
+    // Gadd9(no5): 3 2 x x x 5 → ноты G, B, A, септимы F нет — не G9
+    expect(detectChordFromFrets([3, 2, 'x', 'x', 'x', 5], DEFAULT_TUNING)).toBe('Gadd9');
+  });
 });
 
 describe('Domain: Triad voicings for ear training', () => {
