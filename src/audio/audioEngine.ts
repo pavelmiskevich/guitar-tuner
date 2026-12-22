@@ -1,6 +1,7 @@
 import type { DetectPitchOptions, PitchEstimate } from './dsp';
 import { acquireAudioContext, type AudioContextLease } from './context';
 import { ANALYSIS_LENGTH, PitchDetector, decimate, decimationFactor } from './dsp';
+import { nextPowerOfTwo } from './fft';
 
 /**
  * Состояния движка.
@@ -96,9 +97,17 @@ function isPageHidden(): boolean {
   return typeof document !== 'undefined' && document.hidden === true;
 }
 
-/** Отказ пользователя или политики: повторный запрос его не исправит. */
+/**
+ * Отказ пользователя или политики: повторный запрос его не исправит.
+ * `PermissionDeniedError` — устаревшее имя из старых WebKit-браузеров
+ * (его же учитывает `classifyMicError`), без него второй запрос показывал
+ * диалог разрешения человеку, который только что нажал «Не разрешать».
+ */
 function isPermissionError(err: unknown): boolean {
-  return err instanceof Error && (err.name === 'NotAllowedError' || err.name === 'SecurityError');
+  if (!(err instanceof Error)) return false;
+  return (
+    err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError' || err.name === 'SecurityError'
+  );
 }
 
 async function requestMicrophone(mediaDevices: MediaDevices): Promise<MediaStream> {
@@ -181,6 +190,9 @@ export class AudioEngine {
    * за ответ.
    */
   public suppressFor(ms: number): void {
+    // NaN (например, из посчитанной длительности воспроизведения) через Math.max
+    // осел бы в suppressUntil навсегда и отключил подавление совсем.
+    if (!Number.isFinite(ms)) return;
     this.suppressUntil = Math.max(this.suppressUntil, performance.now() + ms);
   }
 
@@ -339,8 +351,10 @@ export class AudioEngine {
       // Окно анализатора — вдвое длиннее кадра детектора (как и раньше на 48 кГц):
       // спектр для проверки аккорда и спектрограммы сохраняет разрешение, а
       // детектор берёт из временных данных последние, самые свежие отсчёты.
-      // Предел Web Audio — 32768, его хватает и для 192 кГц.
-      analyserNode.fftSize = Math.min(32768, ANALYSIS_LENGTH * 2 * decimation);
+      // Предел Web Audio — 32768, его хватает и для 192 кГц. Степень двойки
+      // обязательна: при decimation = 3 (аудиоинтерфейс на 144 кГц) вышло бы
+      // 4096 · 2 · 3 = 24576, и браузер отверг бы такое fftSize с IndexSizeError.
+      analyserNode.fftSize = Math.min(32768, nextPowerOfTwo(ANALYSIS_LENGTH * 2 * decimation));
       analyserNode.smoothingTimeConstant = 0.05;
       sourceNode.connect(analyserNode);
       // Отдельный анализатор с самым длинным окном — только для захвата удара.
@@ -357,6 +371,15 @@ export class AudioEngine {
       this.detector = new PitchDetector(sampleRate / decimation, ANALYSIS_LENGTH);
       this.timeDataArray = new Float32Array(analyserNode.fftSize);
       this.freqDataArray = new Float32Array(analyserNode.frequencyBinCount);
+
+      // Дорожка могла завершиться, пока мы ждали разрешение и строили граф, а
+      // пустой список дорог (беззвучный виртуальный микрофон) не даёт звука
+      // вовсе: событие 'ended' от таких уже не придёт, и движок остался бы в
+      // «running» на постоянной тишине.
+      if (!stream.getAudioTracks().some(track => track.readyState !== 'ended')) {
+        this.failCapture(session, 'ended', 'Микрофон не даёт звуковой дорожки: устройство отключено или доступ отозван');
+        return;
+      }
 
       this.watchSession(session, ctx, stream);
       this.setStatus('running');
@@ -412,12 +435,19 @@ export class AudioEngine {
     );
   }
 
-  private interrupt(session: number, reason: MicInterruptionReason, message: string): void {
-    if (session !== this.session || !this.isCapturing()) return;
+  /** Отпускает захват и сообщает обрыв; устаревший сеанс (после stop()) молчит. */
+  private failCapture(session: number, reason: MicInterruptionReason, message: string): void {
+    if (session !== this.session) return;
     this.releaseCapture();
     const error = new MicInterruptedError(reason, message);
     this.setStatus('error', error);
     this.onError?.(error);
+  }
+
+  private interrupt(session: number, reason: MicInterruptionReason, message: string): void {
+    // Свой stop() и уже отпущенный поток — не обрыв.
+    if (!this.isCapturing()) return;
+    this.failCapture(session, reason, message);
   }
 
   /**
@@ -434,6 +464,15 @@ export class AudioEngine {
     const stream = this.mediaStream;
     if (!ctx || !stream || !this.isCapturing()) return;
 
+    // Контекст закрыт, а события statechange браузер так и не прислал (старые
+    // Safari). На паузе в таком состоянии возвращаться не к чему: система уже
+    // забрала звук, отпускаем микрофон и говорим об обрыве — иначе индикатор
+    // записи горел бы, а движок висел в «paused» до перезагрузки страницы.
+    if (ctx.state === 'closed') {
+      this.interrupt(this.session, 'closed', 'Система закрыла звуковой поток');
+      return;
+    }
+
     const hidden = isPageHidden();
     this.contextLease?.setPaused(hidden);
     if (hidden) {
@@ -441,12 +480,15 @@ export class AudioEngine {
     } else {
       this.cancelBackgroundRelease();
       // Кроме 'suspended' Safari знает 'interrupted' — его тоже пробуем снять.
-      if (ctx.state !== 'running' && ctx.state !== 'closed') ctx.resume().catch(() => {});
+      // 'closed' здесь невозможен: он выходит из функции выше как обрыв.
+      if (ctx.state !== 'running') ctx.resume().catch(() => {});
     }
 
-    const tracks = stream.getAudioTracks();
-    const muted = tracks.length > 0 && tracks.every(track => track.muted);
-    const active = !hidden && ctx.state === 'running' && !muted;
+    // Живые дорожки: заглушённая или завершившаяся дорожка звука не даёт, а от
+    // завершившейся события 'ended' уже не будет — держать «running» нельзя.
+    const live = stream.getAudioTracks().filter(track => track.readyState !== 'ended');
+    const silent = live.length === 0 || live.every(track => track.muted);
+    const active = !hidden && ctx.state === 'running' && !silent;
 
     if (active) {
       this.setStatus('running');
@@ -510,14 +552,17 @@ export class AudioEngine {
       }
       this.lastAnalysisAt = now;
 
-      this.analyserNode.getFloatTimeDomainData(this.timeDataArray);
-      this.analyserNode.getFloatFrequencyData(this.freqDataArray);
-
-      // Пока звучит собственный эталон, оценки не рассылаем вовсе.
-      if (this.isSuppressed()) {
+      // Снимать окно с анализатора (и тем более считать по нему БПФ и тон)
+      // нужно только тем, кто оценки слушает, и только когда не звучит
+      // собственный эталон: на вкладках «Гриф» или «Ритм» подписчиков нет,
+      // а 30 раз в секунду эта работа шла впустую.
+      if (this.listeners.size === 0 || this.isSuppressed()) {
         this.animationFrameId = requestAnimationFrame(tick);
         return;
       }
+
+      this.analyserNode.getFloatTimeDomainData(this.timeDataArray);
+      this.analyserNode.getFloatFrequencyData(this.freqDataArray);
 
       // Раньше детектору отдавался массив вдвое короче окна анализатора, и
       // getFloatTimeDomainData заполнял его самыми старыми отсчётами — показания
