@@ -451,9 +451,11 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
     }
   }
 
-  // Тон крупной ноты: по показаниям, пока микрофон слушает и частота есть.
+  // Тон крупной ноты: по показаниям, пока микрофон слушает, частота есть и
+  // звук не затух в тишину — иначе буква держала бы красный/жёлтый/зелёный
+  // после того, как шкала, аура и плашка уже вернулись в нейтральное (#130).
   const noteTone =
-    isListening && measuredFreq > 0
+    isListening && measuredFreq > 0 && isSoundActive
       ? (Math.abs(cents) <= inTuneThreshold ? 'in' : Math.abs(cents) <= 15 ? 'near' : 'off')
       : null;
 

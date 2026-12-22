@@ -37,10 +37,15 @@ export const StringChips = React.memo(function StringChips({
   onChipClick,
   onPlayReference
 }: StringChipsProps) {
+  // 12 струн в один ряд — ячейка ~23 px на экране 375 px: кнопка эталона
+  // перекрывала бы верх чипа целиком, а подписи налезают друг на друга.
+  // Густые строи переносятся в две строки не уже шести в ряд (#130).
+  const chipCount = tuning.strings.length;
+  const columns = chipCount > 6 ? Math.ceil(chipCount / 2) : chipCount;
   return (
     <div
       className="tun-chips"
-      style={{ '--tun-chip-count': String(tuning.strings.length) } as React.CSSProperties}
+      style={{ '--tun-chip-count': String(columns) } as React.CSSProperties}
     >
       {tuning.strings.map((str, idx) => {
         const isSelected = lockedStringIndex === idx;
