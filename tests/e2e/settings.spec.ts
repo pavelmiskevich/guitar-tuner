@@ -132,3 +132,105 @@ test.describe('настройки', () => {
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'day');
   });
 });
+
+test.describe('настройки: модалка и конструктор строя (#131)', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/');
+    await page.getByTestId('settings-open').click();
+    await expect(page.getByTestId('settings-modal')).toBeVisible();
+  });
+
+  // Точка на подложке левее панели: <dialog> шире панели не бывает, а 6 px
+  // влезают и в мобильный отступ 16 px, и в десктопные поля 460 px.
+  const backdropLeft = async (page: import('@playwright/test').Page) => {
+    const panel = await page.getByTestId('settings-modal').boundingBox();
+    return { x: panel!.x - 6, y: panel!.y + 10 };
+  };
+
+  test('щелчок по подложке закрывает окно', async ({ page }) => {
+    // Опорное поведение: защита от закрытия при перетаскивании не должна
+    // сломать обычное закрытие щелчком по подложке.
+    const spot = await backdropLeft(page);
+    await page.mouse.click(spot.x, spot.y);
+    await expect(page.getByTestId('settings-modal')).toBeHidden();
+  });
+
+  test('перетаскивание ползунка A4 за край панели не закрывает окно', async ({ page }) => {
+    const slider = await page.getByTestId('settings-a4-slider').boundingBox();
+    const spot = await backdropLeft(page);
+    await page.mouse.move(slider!.x + slider!.width / 2, slider!.y + slider!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(spot.x, spot.y, { steps: 6 });
+    await page.mouse.up();
+    // Отпускание над подложкой даёт click на общем предке <dialog> —
+    // раньше этого хватало, чтобы модалка закрылась посреди жеста.
+    await expect(page.getByTestId('settings-modal')).toBeVisible();
+  });
+
+  test('выделение текста в названии строя за край панели не закрывает окно', async ({ page }) => {
+    await page.getByTestId('custom-tuning-create').click();
+    await page.getByTestId('custom-tuning-name').fill('Длинное название строя для выделения');
+    const input = await page.getByTestId('custom-tuning-name').boundingBox();
+    const spot = await backdropLeft(page);
+    await page.mouse.move(input!.x + 5, input!.y + input!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(spot.x, spot.y, { steps: 6 });
+    await page.mouse.up();
+    await expect(page.getByTestId('settings-modal')).toBeVisible();
+  });
+
+  test('конструктор даёт октаву 0 — басовая струна B0 записывается', async ({ page }) => {
+    await page.getByTestId('custom-tuning-create').click();
+    const octave = page.getByLabel('Октава 6-й струны');
+    await expect(octave.locator('option')).toHaveCount(6);
+    await octave.selectOption('0');
+    await page.getByLabel('Нота 6-й струны').selectOption('B');
+    await page.getByTestId('custom-tuning-name').fill('Суббас');
+    await page.getByTestId('custom-tuning-save').click();
+
+    const saved = await page.evaluate(() => localStorage.getItem('gt_custom_tunings'));
+    const sub = JSON.parse(saved!).find((t: { name: string }) => t.name === 'Суббас');
+    // B0 = MIDI 23: домен допускает его (MIN_STRING_MIDI = 12), не хватало
+    // только самой опции в списке октав.
+    expect(sub.strings[0].open.midi).toBe(23);
+  });
+
+  test('конструктор и сохранённые строи показывают ноты активной нотации', async ({ page }) => {
+    await page.getByTestId('settings-notation-german').check();
+    await page.getByTestId('custom-tuning-create').click();
+    const note = page.getByLabel('Нота 6-й струны');
+    await expect(note.locator('option')).toHaveText([
+      'C', 'Cis', 'D', 'Dis', 'E', 'F', 'Fis', 'G', 'Gis', 'A', 'B', 'H',
+    ]);
+    // Значения опций остаются английскими — строй от нотации не зависит.
+    await expect(note).toHaveValue('E');
+
+    await page.getByTestId('custom-tuning-name').fill('Немецкий список');
+    await page.getByTestId('custom-tuning-save').click();
+    // 2-я струна Стандартного набора — B3, по-немецки H3.
+    await expect(page.locator('.set-saved-strings')).toContainText('H3');
+  });
+
+  test('кнопка удаления называет удаляемый строй', async ({ page }) => {
+    await page.getByTestId('custom-tuning-create').click();
+    await page.getByTestId('custom-tuning-name').fill('Строй с подписью');
+    await page.getByTestId('custom-tuning-save').click();
+    await expect(
+      page.getByRole('button', { name: 'Удалить пользовательский строй Строй с подписью' })
+    ).toBeVisible();
+  });
+
+  test('сохранение без названия подсказывает обязательное поле', async ({ page }) => {
+    await page.getByTestId('custom-tuning-create').click();
+    await expect(page.getByTestId('custom-tuning-name')).toHaveAttribute('aria-required', 'true');
+    await page.getByTestId('custom-tuning-save').click();
+    // Раньше «Сохранить» при пустом названии молча ничего не делал.
+    await expect(page.getByTestId('custom-tuning-name')).toHaveAttribute('aria-invalid', 'true');
+    await expect(page.getByTestId('custom-tuning-error')).toBeVisible();
+
+    await page.getByTestId('custom-tuning-name').fill('Есть имя');
+    await expect(page.getByTestId('custom-tuning-error')).toHaveCount(0);
+    await page.getByTestId('custom-tuning-save').click();
+    await expect(page.getByTestId('settings-modal')).toContainText('Есть имя');
+  });
+});

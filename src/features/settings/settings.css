@@ -138,6 +138,17 @@
   font-size: var(--fs-body);
 }
 
+/* Название строя не заполнено: поле подсвечено, под ним — текст подсказки (#131). */
+.settings-dialog .set-custom-name[aria-invalid="true"] {
+  border-color: var(--sig-off);
+}
+
+.settings-dialog .set-field-error {
+  margin: 0;
+  color: var(--sig-off);
+  font-size: var(--fs-caption);
+}
+
 .settings-dialog .set-strings-row {
   display: flex;
   gap: var(--s2);

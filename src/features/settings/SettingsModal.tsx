@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import type { NotationSystem, NoteName } from '../../domain/notes';
-import { NOTE_NAMES, pitchFromName } from '../../domain/notes';
+import { NOTE_NAMES, formatNoteName, pitchFromName } from '../../domain/notes';
 import type { Tuning } from '../../domain/tunings';
 import { createStringsFromMidi } from '../../domain/tunings';
 import { loadSavedCustomTunings, saveCustomTuning, deleteCustomTuning } from '../../domain/customTunings';
@@ -41,6 +41,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [customTunings, setCustomTunings] = useState<Tuning[]>(() => loadSavedCustomTunings());
   const [isCreatingCustom, setIsCreatingCustom] = useState(false);
   const [newTuningName, setNewTuningName] = useState('');
+  // Пустое название раньше молча блокировало сохранение — теперь ошибка
+  // показывается и снимается при вводе (#131).
+  const [tuningNameError, setTuningNameError] = useState(false);
   const [stringCount, setStringCount] = useState<number>(6);
   const [customNotes, setCustomNotes] = useState<{ note: NoteName; octave: number }[]>([
     { note: 'E', octave: 2 },
@@ -73,14 +76,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     // в App синхронизируется отсюда.
     const handleClose = () => onCloseRef.current();
     // Щелчок по подложке: панель занимает всё окно, так что целью щелчка
-    // сам <dialog> бывает только за её пределами — на ::backdrop.
+    // сам <dialog> бывает только за её пределами — на ::backdrop. Но и
+    // нажатие должно начаться на подложке: перетаскивание ползунка A4 или
+    // выделение текста, начатое в панели и отпущенное над подложкой,
+    // присылает click общему предку <dialog> — окно закрывать нельзя (#131).
+    let pressedOnBackdrop = false;
+    const handlePointerDown = (e: PointerEvent) => {
+      pressedOnBackdrop = e.target === dialog;
+    };
     const handleClick = (e: MouseEvent) => {
-      if (e.target === dialog) dialog.close();
+      const shouldClose = pressedOnBackdrop && e.target === dialog;
+      pressedOnBackdrop = false;
+      if (shouldClose) dialog.close();
     };
     dialog.addEventListener('close', handleClose);
+    dialog.addEventListener('pointerdown', handlePointerDown);
     dialog.addEventListener('click', handleClick);
     return () => {
       dialog.removeEventListener('close', handleClose);
+      dialog.removeEventListener('pointerdown', handlePointerDown);
       dialog.removeEventListener('click', handleClick);
     };
   }, [onCloseRef]);
@@ -95,7 +109,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleSaveNewCustomTuning = () => {
-    if (!newTuningName.trim()) return;
+    if (!newTuningName.trim()) {
+      setTuningNameError(true);
+      return;
+    }
 
     const midiNotes = customNotes.map(n => pitchFromName(n.note, n.octave).midi);
 
@@ -305,10 +322,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 id={tuningNameId}
                 placeholder="Название строя (например: Open Gm)"
                 value={newTuningName}
-                onChange={(e) => setNewTuningName(e.target.value)}
+                onChange={(e) => {
+                  setNewTuningName(e.target.value);
+                  setTuningNameError(false);
+                }}
                 className="set-custom-name"
                 data-testid="custom-tuning-name"
+                aria-required="true"
+                aria-invalid={tuningNameError || undefined}
               />
+              {tuningNameError && (
+                <p className="set-field-error" role="alert" data-testid="custom-tuning-error">
+                  Укажите название строя — поле обязательно.
+                </p>
+              )}
 
               <div className="set-strings-row">
                 <span className="set-strings-label">Струн:</span>
@@ -335,25 +362,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         aria-label={`Нота ${stringCount - i}-й струны`}
                         value={cn.note}
                         onChange={(e) => {
-                          const updated = [...customNotes];
-                          updated[i].note = e.target.value as NoteName;
-                          setCustomNotes(updated);
+                          // Новый объект вместо правки элемента на месте:
+                          // React сравнивает состояние по ссылке (#131).
+                          const note = e.target.value as NoteName;
+                          setCustomNotes(customNotes.map((c, j) => (j === i ? { ...c, note } : c)));
                         }}
                         className="set-note-select"
                       >
-                        {NOTE_NAMES.map(n => <option key={n} value={n}>{n}</option>)}
+                        {NOTE_NAMES.map(n => <option key={n} value={n}>{formatNoteName(n, notation)}</option>)}
                       </select>
                       <select
                         aria-label={`Октава ${stringCount - i}-й струны`}
                         value={cn.octave}
                         onChange={(e) => {
-                          const updated = [...customNotes];
-                          updated[i].octave = Number(e.target.value);
-                          setCustomNotes(updated);
+                          const octave = Number(e.target.value);
+                          setCustomNotes(customNotes.map((c, j) => (j === i ? { ...c, octave } : c)));
                         }}
                         className="set-note-select"
                       >
-                        {[1, 2, 3, 4, 5].map(o => <option key={o} value={o}>{o}</option>)}
+                        {/* Октава 0 (C0–B0) допустима доменом: MIN_STRING_MIDI = 12. */}
+                        {[0, 1, 2, 3, 4, 5].map(o => <option key={o} value={o}>{o}</option>)}
                       </select>
                     </div>
                   </div>
@@ -379,14 +407,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div>
                     <b>{ct.name}</b>
                     <span className="set-saved-strings">
-                      ({ct.strings.map(s => `${s.open.name}${s.open.octave}`).join(' ')})
+                      ({ct.strings.map(s => `${formatNoteName(s.open.name, notation)}${s.open.octave}`).join(' ')})
                     </span>
                   </div>
                   <button
                     className="btn btn-ghost btn-sm"
                     onClick={() => handleDeleteTuning(ct.id)}
                     data-testid="custom-tuning-delete"
-                    aria-label="Удалить пользовательский строй"
+                    aria-label={`Удалить пользовательский строй ${ct.name}`}
                     title="Удалить строй"
                   >
                     <Trash2 size={14} color="var(--sig-off)" />
