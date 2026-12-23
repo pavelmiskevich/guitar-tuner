@@ -10,7 +10,7 @@
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-7.0-blue?logo=typescript)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19-61dafb?logo=react)](https://react.dev/)
-[![Vite](https://img.shields.io/badge/Vite-8.3-646CFF?logo=vite)](https://vitejs.dev/)
+[![Vite](https://img.shields.io/badge/Vite-8.4-646CFF?logo=vite)](https://vitejs.dev/)
 [![Vitest](https://img.shields.io/badge/Vitest-5.1-729B1B?logo=vitest)](https://vitest.dev/)
 [![PWA](https://img.shields.io/badge/PWA-Offline_Ready-5A0FC8?logo=pwa)](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps)
 [![Поддержать](https://img.shields.io/badge/%D0%9F%D0%BE%D0%B4%D0%B4%D0%B5%D1%80%D0%B6%D0%B0%D1%82%D1%8C-CloudTips-9B6BFF?logo=buymeacoffee&logoColor=white)](https://pay.cloudtips.ru/p/05d48070)
@@ -108,7 +108,7 @@ https://<сайт>/#tab=fretboard&mode=scales&root=D&scale=blues&tuning=drop-c&c
 * **Frontend**: React 19, TypeScript, Vite
 * **Аудио & DSP**: Web Audio API, McLeod Pitch Method (NSDF), Karplus-Strong Synthesis, FFT Analyzer, Drum Synthesizer
 * **Графика & UI**: Векторный SVG, Lucide Icons, CSS Custom Properties (Design Tokens)
-* **PWA**: Service Worker Network-First, Web App Manifest
+* **PWA**: Service Worker (навигация — сеть с таймаутом 3 с и отдачей кэша при отказе, файлы сборки — cache-first), Web App Manifest
 * **Доступность**: Lighthouse Accessibility 100/100, проверка axe (WCAG 2.2 A/AA) по каждой вкладке в E2E — контраст по WCAG AA, цели нажатия от 44px на сенсорных экранах, доступные имена у иконочных элементов; всё управляется с клавиатуры (гриф — стрелками), показания тюнера, статусы струн аккорда и ответы тренажёра озвучиваются скринридером, анимации отключаются при `prefers-reduced-motion`
 * **Тестирование**: Vitest (модульные), Playwright (E2E на двух вьюпортах и на реальном захвате WebRTC), GitHub Actions
 
