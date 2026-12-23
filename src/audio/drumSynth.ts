@@ -74,6 +74,23 @@ export const DRUM_PATTERNS: DrumPattern[] = [
 ];
 
 /**
+ * Пики усиления голосов синтезатора, доли от 0 dBFS. Удары одного шага
+ * стартуют одновременно, и худшая встреча паттернов (бочка + римшот +
+ * хай-хэт на сильной доле босса-новы) должна оставаться в пределах 1.0 —
+ * иначе сильные доли клиппуют (#134).
+ */
+export const VOICE_PEAKS = {
+  kick: 0.47,
+  snareBody: 0.21,
+  snareNoise: 0.34,
+  crossStick: 0.30,
+  hihat: 0.26,
+} as const;
+
+/** Хай-хэт в микше драм-машины приглушён относительно других голосов. */
+export const HIHAT_MIX_GAIN = 0.7;
+
+/**
  * Звуки одного шага паттерна. `output` — общий узел громкости драм-машины:
  * через него при остановке гасятся удары, уже запланированные наперёд.
  */
@@ -86,7 +103,7 @@ export function playPatternStep(ctx: AudioContext, pattern: DrumPattern, step: n
   if (kick && kick > 0) playSynthesizedKick(ctx, time, kick, output);
   // В босса-нове малый барабан играет римшотом (cross-stick).
   if (snare && snare > 0) playSynthesizedSnare(ctx, time, pattern.id === 'bossa', snare, output);
-  if (hihat && hihat > 0) playSynthesizedHiHat(ctx, time, hihat === 2, 0.7, output);
+  if (hihat && hihat > 0) playSynthesizedHiHat(ctx, time, hihat === 2, HIHAT_MIX_GAIN, output);
 }
 
 /**
@@ -100,7 +117,7 @@ function playSynthesizedKick(ctx: AudioContext, time: number, gainValue = 1.0, o
   osc.frequency.setValueAtTime(160, time);
   osc.frequency.exponentialRampToValueAtTime(38, time + 0.12);
 
-  gain.gain.setValueAtTime(gainValue * 1.1, time);
+  gain.gain.setValueAtTime(VOICE_PEAKS.kick * gainValue, time);
   gain.gain.exponentialRampToValueAtTime(0.001, time + 0.35);
 
   osc.connect(gain);
@@ -150,7 +167,7 @@ export function playSynthesizedSnare(ctx: AudioContext, time: number, isCrossSti
     const gain = ctx.createGain();
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(420, time);
-    gain.gain.setValueAtTime(0.7 * gainValue, time);
+    gain.gain.setValueAtTime(VOICE_PEAKS.crossStick * gainValue, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + 0.06);
     osc.connect(gain);
     gain.connect(output);
@@ -165,7 +182,7 @@ export function playSynthesizedSnare(ctx: AudioContext, time: number, isCrossSti
   osc.type = 'triangle';
   osc.frequency.setValueAtTime(180, time);
   osc.frequency.exponentialRampToValueAtTime(90, time + 0.1);
-  oscGain.gain.setValueAtTime(0.5 * gainValue, time);
+  oscGain.gain.setValueAtTime(VOICE_PEAKS.snareBody * gainValue, time);
   oscGain.gain.exponentialRampToValueAtTime(0.001, time + 0.15);
   osc.connect(oscGain);
   oscGain.connect(output);
@@ -181,7 +198,7 @@ export function playSynthesizedSnare(ctx: AudioContext, time: number, isCrossSti
   filter.frequency.setValueAtTime(1000, time);
 
   const noiseGain = ctx.createGain();
-  noiseGain.gain.setValueAtTime(0.8 * gainValue, time);
+  noiseGain.gain.setValueAtTime(VOICE_PEAKS.snareNoise * gainValue, time);
   noiseGain.gain.exponentialRampToValueAtTime(0.001, time + 0.18);
 
   noise.connect(filter);
@@ -206,7 +223,7 @@ export function playSynthesizedHiHat(ctx: AudioContext, time: number, isOpen = f
   filter.Q.setValueAtTime(1.8, time);
 
   const gain = ctx.createGain();
-  gain.gain.setValueAtTime(0.6 * gainValue, time);
+  gain.gain.setValueAtTime(VOICE_PEAKS.hihat * gainValue, time);
   gain.gain.exponentialRampToValueAtTime(0.001, time + duration);
 
   noise.connect(filter);
