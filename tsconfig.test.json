@@ -5,7 +5,7 @@
     /* DOM нужен наравне с Node: код фикстур частично исполняется в браузере —
        addInitScript и page.evaluate работают с AudioContext, navigator, window. */
     "lib": ["ES2023", "DOM"],
-    "types": ["node"],
+    "types": ["node", "vite/client"],
     "skipLibCheck": true,
 
     /* Bundler mode */

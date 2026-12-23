@@ -66,7 +66,7 @@ export const DonateCard = React.memo(function DonateCard() {
           {!imgError ? (
             <div className="don-qr-frame">
               <img
-                src="/qrCode.png"
+                src="./qrCode.png"
                 alt="QR-код для доната CloudTips"
                 onError={() => setImgError(true)}
                 className="don-qr-img"

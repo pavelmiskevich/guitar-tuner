@@ -5,7 +5,10 @@
  */
 export function getPublicSiteUrl(): string {
   if (typeof window !== 'undefined') {
-    if (window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+    // Все локальные хосты, включая IPv6-петлю: на dev-сервере адрес
+    // разработки в метатеги попадать не должен.
+    const local = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+    if (!local.has(window.location.hostname)) {
       return window.location.origin;
     }
   }

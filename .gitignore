@@ -44,3 +44,6 @@ public/donat/
 
 # Отчёт о покрытии модульными тестами (npm run test:coverage)
 coverage/
+
+# Рабочие директории агентов (.claude/worktrees и пр.)
+.claude/
