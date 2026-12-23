@@ -28,6 +28,10 @@ export function useScreenWakeLock(active: boolean): void {
             lock.release().catch(() => {});
             return;
           }
+          // Вкладка могла уйти в фон, пока запрос был в полёте, и браузер
+          // вернёт уже освобождённый sentinel. Запомнив его, повторные
+          // запросы блокировались бы навсегда (#134).
+          if (lock.released) return;
           sentinel = lock;
           lock.addEventListener('release', () => {
             if (sentinel === lock) sentinel = null;

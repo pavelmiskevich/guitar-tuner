@@ -1,9 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import {
   DRUM_PATTERNS,
+  HIHAT_MIX_GAIN,
   NOISE_BUFFER_SECONDS,
+  VOICE_PEAKS,
   noiseBuffer,
   noiseOffset,
+  playPatternStep,
   playSynthesizedHiHat,
   playSynthesizedSnare
 } from '../src/audio/drumSynth';
@@ -75,5 +78,68 @@ describe('буфер шума барабанов (#14)', () => {
       expect(offset + 0.33).toBeLessThanOrEqual(NOISE_BUFFER_SECONDS);
     }
     expect(noiseOffset(5)).toBe(0);
+  });
+});
+
+describe('без клиппинга ударных (#134)', () => {
+  /**
+   * Пиковые усиления каждого удара суммируются на сильных долях: бочка,
+   * рабочий и хай-хэт стартуют в один момент. Худшая комбинация — шаг 0
+   * босса-новы — обязана оставаться в пределах 0 dBFS (сумма ≤ 1.0).
+   */
+  it('сумма одновременных ударов любого шага любого паттерна не выходит за 0 dBFS', () => {
+    for (const p of DRUM_PATTERNS) {
+      for (let i = 0; i < p.stepsCount; i++) {
+        let sum = 0;
+        if (p.tracks.kick[i]) sum += VOICE_PEAKS.kick * p.tracks.kick[i];
+        if (p.tracks.snare[i]) {
+          const snarePeak = p.id === 'bossa'
+            ? VOICE_PEAKS.crossStick
+            : VOICE_PEAKS.snareBody + VOICE_PEAKS.snareNoise;
+          sum += snarePeak * p.tracks.snare[i];
+        }
+        if (p.tracks.hihat[i]) sum += VOICE_PEAKS.hihat * HIHAT_MIX_GAIN;
+        expect(sum).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+
+  /** Контекст, записывающий пики, которые удар выставляет на своих gain-узлах. */
+  function gainRecorder() {
+    const gains: number[] = [];
+    const silent = () => ({ setValueAtTime() {}, exponentialRampToValueAtTime() {} });
+    const node = () => ({ connect() {}, frequency: silent(), Q: silent() });
+    const gainNode = () => ({
+      connect() {},
+      gain: { setValueAtTime: (v: number) => { gains.push(v); }, exponentialRampToValueAtTime() {} },
+    });
+    const ctx = {
+      sampleRate: 48000,
+      destination: node(),
+      createBuffer: () => ({ getChannelData: () => new Float32Array(0) }),
+      createBufferSource: () => ({ ...node(), buffer: null, start() {}, stop() {} }),
+      createOscillator: () => ({ ...node(), start() {}, stop() {} }),
+      createGain: gainNode,
+      createBiquadFilter: node,
+    };
+    return { ctx: ctx as unknown as AudioContext, gains };
+  }
+
+  it('синтезаторы ставят пики ровно из VOICE_PEAKS', () => {
+    const { ctx, gains } = gainRecorder();
+    // Шаг 0 босса-новы: бочка, римшот и хай-хэт одновременно — все три голоса.
+    playPatternStep(ctx, DRUM_PATTERNS.find(p => p.id === 'bossa')!, 0, 0);
+    expect(gains.splice(0)).toEqual([
+      VOICE_PEAKS.kick,
+      VOICE_PEAKS.crossStick,
+      VOICE_PEAKS.hihat * HIHAT_MIX_GAIN,
+    ]);
+    // Шаг 4 рока: обычный рабочий (тон + шум) и хай-хэт.
+    playPatternStep(ctx, DRUM_PATTERNS.find(p => p.id === 'rock')!, 4, 0);
+    expect(gains.splice(0)).toEqual([
+      VOICE_PEAKS.snareBody,
+      VOICE_PEAKS.snareNoise,
+      VOICE_PEAKS.hihat * HIHAT_MIX_GAIN,
+    ]);
   });
 });

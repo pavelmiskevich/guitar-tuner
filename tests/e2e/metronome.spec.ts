@@ -32,6 +32,13 @@ test.describe('метроном', () => {
     await expect(page.getByTestId('mt-bpm')).toHaveText('200');
   });
 
+  test('кнопки точной подстройки темпа называются для скринридера', async ({ page }) => {
+    // Внутри кнопок только иконки: имя должно задаваться явным aria-label,
+    // а не держаться на запасном варианте title (#134).
+    await expect(page.getByTestId('mt-minus-1')).toHaveAttribute('aria-label', 'Уменьшить темп на 1 BPM');
+    await expect(page.getByTestId('mt-plus-1')).toHaveAttribute('aria-label', 'Увеличить темп на 1 BPM');
+  });
+
   test('меняет размер такта', async ({ page }) => {
     await page.getByTestId('mt-meter-3').click();
     await expect(page.getByTestId('mt-beat-0')).toBeVisible();
@@ -352,6 +359,29 @@ type WakeLockStats = { requests: number; releases: number; held: number };
 const readWakeLockStats = (page: Page) =>
   page.evaluate(() => ({ ...(window as unknown as { __wakeLock: WakeLockStats }).__wakeLock }));
 
+/**
+ * Подменный Screen Wake Lock, который всегда возвращает уже освобождённый
+ * sentinel: так ведёт себя настоящий браузер, если вкладка ушла в фон, пока
+ * запрос был в полёте. Обвязка не должна на таком sentinel залипать (#134).
+ */
+function installAlreadyReleasedWakeLock() {
+  const stats = { requests: 0 };
+  (window as unknown as { __wakeLock: typeof stats }).__wakeLock = stats;
+  const wakeLock = {
+    request: async () => {
+      stats.requests++;
+      return Object.assign(new EventTarget(), {
+        type: 'screen',
+        released: true,
+        release: async () => {},
+      });
+    },
+  };
+  Object.defineProperty(navigator, 'wakeLock', { configurable: true, get: () => wakeLock });
+}
+const readRequestCount = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __wakeLock: { requests: number } }).__wakeLock.requests);
+
 test.describe('метроном: работа в фоне', () => {
   test('планировщик тикает из Web Worker, а не таймером страницы', { tag: '@audio-clock' }, async ({ page }, testInfo) => {
     await page.goto('/');
@@ -404,6 +434,21 @@ test.describe('метроном: работа в фоне', () => {
 
     await page.getByTestId('mt-toggle').click();
     await expect.poll(async () => (await readWakeLockStats(page)).held).toBe(0);
+  });
+
+  test('не залипает на блокировке, которую браузер уже снял (#134)', async ({ page }, testInfo) => {
+    await page.addInitScript(installAlreadyReleasedWakeLock);
+    await page.goto('/');
+    await openRhythmTab(page, testInfo);
+
+    await page.getByTestId('mt-toggle').click();
+    await expect.poll(() => readRequestCount(page)).toBe(1);
+
+    // Возврат на вкладку обязан запросить блокировку заново: уже освобождённый
+    // sentinel нельзя запоминать как действующий — он вечно блокирует повтор.
+    await setPageHidden(page, true);
+    await setPageHidden(page, false);
+    await expect.poll(() => readRequestCount(page)).toBe(2);
   });
 });
 

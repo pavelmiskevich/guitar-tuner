@@ -376,6 +376,7 @@ export const MetronomeScreen: React.FC = () => {
             data-testid="mt-minus-1"
             className="btn btn-ghost btn-sm metro-nudge"
             onClick={() => changeBpm(-1)}
+            aria-label="Уменьшить темп на 1 BPM"
             title="Уменьшить темп на 1 BPM"
           >
             <Minus size={15} />
@@ -398,6 +399,7 @@ export const MetronomeScreen: React.FC = () => {
             data-testid="mt-plus-1"
             className="btn btn-ghost btn-sm metro-nudge"
             onClick={() => changeBpm(1)}
+            aria-label="Увеличить темп на 1 BPM"
             title="Увеличить темп на 1 BPM"
           >
             <Plus size={15} />
