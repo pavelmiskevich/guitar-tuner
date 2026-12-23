@@ -111,4 +111,39 @@ previous="$(publish v9)"
 expect_failure "${verify[@]}" v9 "$previous" -- test-server
 [[ $(readlink "$DEPLOY_PATH/current") == releases/v9 ]]
 grep -q 'предыдущего выпуска нет' "$GITHUB_STEP_SUMMARY"
+
+# Имя выпуска с ведущей точкой недопустимо: такой каталог выкладывается,
+# но потом ломает откат и все последующие выкладки — отказывать надо на
+# валидации имени, до любых действий (#133).
+echo "<script src=\"/assets/index-dot.js\"></script>" > dist/index.html
+mkdir -p uploads
+tar -czf uploads/dot.tar.gz -C dist .
+sha="$(sha256sum uploads/dot.tar.gz | cut -d' ' -f1)"
+expect_failure bash scripts/deploy/remote-release.sh "$DEPLOY_PATH" "$tmp/uploads/dot.tar.gz" .bad 5 "$sha"
+[[ ! -e $DEPLOY_PATH/releases/.bad && $(readlink "$DEPLOY_PATH/current") == releases/v9 ]]
+
+# KEEP обязан быть положительным целым: иначе арифметика Bash превращает
+# уборку в «удалить всё, кроме текущего и предыдущего» (#133).
+mkdir -p uploads
+tar -czf uploads/dot.tar.gz -C dist .
+sha="$(sha256sum uploads/dot.tar.gz | cut -d' ' -f1)"
+mkdir -p "$DEPLOY_PATH/releases/decoy"
+expect_failure bash scripts/deploy/remote-release.sh "$DEPLOY_PATH" "$tmp/uploads/dot.tar.gz" v11 0 "$sha"
+[[ -d $DEPLOY_PATH/releases/decoy && $(readlink "$DEPLOY_PATH/current") == releases/v9 ]]
+mkdir -p uploads
+tar -czf uploads/dot.tar.gz -C dist .
+sha="$(sha256sum uploads/dot.tar.gz | cut -d' ' -f1)"
+expect_failure bash scripts/deploy/remote-release.sh "$DEPLOY_PATH" "$tmp/uploads/dot.tar.gz" v11 abc "$sha"
+[[ -d $DEPLOY_PATH/releases/decoy && ! -e $DEPLOY_PATH/releases/v11 ]]
+
+# Битый симлинк current: внятная диагностика вместо молчаливого падения
+# realpath -e под set -e, каталог выпуска откатывается (#133).
+mkdir -p uploads
+tar -czf uploads/dot.tar.gz -C dist .
+sha="$(sha256sum uploads/dot.tar.gz | cut -d' ' -f1)"
+ln -sfnT releases/gone "$DEPLOY_PATH/current"
+expect_failure bash scripts/deploy/remote-release.sh "$DEPLOY_PATH" "$tmp/uploads/dot.tar.gz" v12 5 "$sha"
+grep -q 'проверьте current' "$tmp/expected-failure.log"
+[[ $(readlink "$DEPLOY_PATH/current") == releases/gone && ! -e $DEPLOY_PATH/releases/v12 ]]
+
 echo "Проверки выкладки и отката прошли"
