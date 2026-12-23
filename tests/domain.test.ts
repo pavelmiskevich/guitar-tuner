@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { midiToFrequency, calculateCents, formatNoteName, NOTE_NAMES } from '../src/domain/notes';
 import { calculateFretDistance, getFretNote, physicalFret, fretFromCapo } from '../src/domain/fretboard';
-import { DEFAULT_TUNING } from '../src/domain/tunings';
+import { DEFAULT_TUNING, createStringsFromMidi } from '../src/domain/tunings';
 import { getScaleNotes } from '../src/domain/scales';
 import { COMMON_VOICINGS, detectChordFromFrets, getTriadVoicings, getVoicingExpectedPitches } from '../src/domain/chords';
 
@@ -148,5 +148,18 @@ describe('Domain: Triad voicings for ear training', () => {
         expect([...pcs].sort((a, b) => a - b), v.id).toEqual([0, third, 7]);
       }
     }
+  });
+});
+
+describe('калибры струн по умолчанию (#135)', () => {
+  it('не уходят в ноль и в минус на тонких струнах длинных строев', () => {
+    // 12 струн: формула 0.050 − i·0.007 на 9–12-й струне давала отрицательные
+    // значения — физически невозможный калибр в модели данных.
+    const strings = createStringsFromMidi([40, 45, 50, 55, 59, 64, 67, 72, 76, 79, 84, 88]);
+    for (const s of strings) {
+      expect(s.gauge, `струна ${s.stringNumber}`).toBeGreaterThanOrEqual(0.008);
+    }
+    // Обычные гитарные струны формулы не касаются — запас только снизу.
+    expect(strings[5].gauge).toBeCloseTo(0.050 - 5 * 0.007, 10);
   });
 });

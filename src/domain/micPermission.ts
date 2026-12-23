@@ -7,7 +7,11 @@
  * вставить в адресную строку новой вкладки вручную.
  */
 
-export type BrowserKind = 'chrome' | 'edge' | 'firefox' | 'safari' | 'other';
+export type BrowserKind =
+  | 'chrome' | 'edge' | 'firefox' | 'safari' | 'other'
+  // iOS-двойники: на iOS разрешения даются в системных настройках, а не на
+  // странице браузера, поэтому их подсказки отличаются от десктопных.
+  | 'chrome-ios' | 'edge-ios' | 'firefox-ios';
 
 export interface MicPermissionHelp {
   browser: BrowserKind;
@@ -21,10 +25,15 @@ export interface MicPermissionHelp {
 
 export function detectBrowser(userAgent: string = navigator.userAgent): BrowserKind {
   const ua = userAgent.toLowerCase();
-  // Порядок важен: Edge и Chrome содержат в строке чужие названия.
-  if (ua.includes('edg/')) return 'edge';
+  // Порядок важен: Edge и Chrome содержат в строке чужие названия, а iOS-
+  // браузеры прячутся за Safari/ (CriOS, FxiOS, EdgiOS) и проверяются раньше.
+  if (ua.includes('crios/')) return 'chrome-ios';
+  if (ua.includes('edgios/')) return 'edge-ios';
+  if (ua.includes('fxios/')) return 'firefox-ios';
+  // Edge на Android маскируется как EdgA/, а не Edg/.
+  if (ua.includes('edg/') || ua.includes('edga/')) return 'edge';
   if (ua.includes('firefox/')) return 'firefox';
-  if (ua.includes('chrome/') || ua.includes('crios/')) return 'chrome';
+  if (ua.includes('chrome/')) return 'chrome';
   if (ua.includes('safari/')) return 'safari';
   return 'other';
 }
@@ -57,6 +66,29 @@ export function getMicPermissionHelp(browser: BrowserKind = detectBrowser()): Mi
         browser,
         quickStep: 'Меню Safari → «Настройки для этого веб-сайта» → Микрофон → «Разрешить».',
         settingsPath: 'Safari → Настройки → Веб-сайты → Микрофон',
+        settingsUrl: null
+      };
+    // Все браузеры на iOS обязаны движку WebKit и получают доступ к микрофону
+    // через системные настройки: страниц вида chrome:// у них не существует.
+    case 'chrome-ios':
+      return {
+        browser,
+        quickStep: 'На iOS разрешения лежат в системных настройках: откройте «Настройки» → Chrome → «Микрофон» и разрешите доступ.',
+        settingsPath: 'Настройки iOS → Приложения → Chrome → Микрофон',
+        settingsUrl: null
+      };
+    case 'edge-ios':
+      return {
+        browser,
+        quickStep: 'На iOS разрешения лежат в системных настройках: откройте «Настройки» → Edge → «Микрофон» и разрешите доступ.',
+        settingsPath: 'Настройки iOS → Приложения → Edge → Микрофон',
+        settingsUrl: null
+      };
+    case 'firefox-ios':
+      return {
+        browser,
+        quickStep: 'На iOS разрешения лежат в системных настройках: откройте «Настройки» → Firefox → «Микрофон» и разрешите доступ.',
+        settingsPath: 'Настройки iOS → Приложения → Firefox → Микрофон',
         settingsUrl: null
       };
     default:

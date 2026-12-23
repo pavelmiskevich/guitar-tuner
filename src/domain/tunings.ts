@@ -23,13 +23,17 @@ export interface Tuning {
 }
 
 const DEFAULT_STRING_GAUGES_6 = [0.046, 0.036, 0.026, 0.017, 0.013, 0.010];
+/** Самая тонкая из существующих струн тоньше ~0.008" — ниже калибра не бывает. */
+const MIN_DEFAULT_GAUGE = 0.008;
 
 export function createStringsFromMidi(midiNotes: number[], gauges?: number[]): StringSpec[] {
   const total = midiNotes.length;
   return midiNotes.map((midi, i) => {
     const stringNumber = total - i;
     const index = i + 1;
-    const gauge = gauges ? gauges[i] : (0.050 - (i * 0.007));
+    // Формула рассчитана на гитарный набор: на 9–12-й струне длинных строев
+    // она уходила в ноль и минус — калибр ограничен снизу (#135).
+    const gauge = gauges ? gauges[i] : Math.max(MIN_DEFAULT_GAUGE, 0.050 - (i * 0.007));
     const inharmonicityB = Math.max(1e-5, (1.8e-4) * Math.pow(0.85, i));
     return {
       index,
@@ -214,11 +218,16 @@ export function openStringRange(tuning: Tuning, a4: number): { minFreq: number; 
  * прежних 40 Гц: для гитары это сохраняет запас на сильно спущенную струну,
  * а для баса опускает границу до 26 Гц (B0) и 35 Гц (E1). Постоянные 40 Гц
  * отрезали B0 целиком и спущенную E1.
+ *
+ * Верхняя граница симметрична: самая высокая струна плюс три полутона, но не
+ * ниже прежних 1400 Гц (~F6). Постоянные 1400 Гц отрезали высокие стройки:
+ * струны MIDI 90–108, разрешённые разбором ссылок и в customTunings,
+ * детектор не находил (#135).
  */
 export function pitchSearchRange(tuning: Tuning, a4: number): { minFreq: number; maxFreq: number } {
-  const { minFreq } = openStringRange(tuning, a4);
+  const { minFreq, maxFreq } = openStringRange(tuning, a4);
   return {
     minFreq: Math.min(DEFAULT_MIN_SEARCH_HZ, minFreq),
-    maxFreq: DEFAULT_MAX_SEARCH_HZ
+    maxFreq: Math.max(DEFAULT_MAX_SEARCH_HZ, maxFreq)
   };
 }

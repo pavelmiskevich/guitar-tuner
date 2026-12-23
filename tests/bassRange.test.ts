@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ANALYSIS_LENGTH, PitchDetector, decimate, decimationFactor } from '../src/audio/dsp';
 import { calculateCents, midiToFrequency } from '../src/domain/notes';
-import { DEFAULT_TUNING, TUNING_PRESETS, openStringRange, pitchSearchRange } from '../src/domain/tunings';
+import { DEFAULT_TUNING, TUNING_PRESETS, createStringsFromMidi, openStringRange, pitchSearchRange } from '../src/domain/tunings';
 
 /**
  * Низкие струны баса (#1): B0 = 30,87 Гц не определялась вовсе, E1 = 41,2 Гц
@@ -109,4 +109,29 @@ describe('Низкие струны баса', () => {
       });
     });
   }
+});
+
+describe('высокие струны детектора (#135)', () => {
+  /** Строй с верхней струной C8 (MIDI 108) — предел, разрешённый разбором ссылок. */
+  const superHigh = {
+    id: 'super-high',
+    name: 'C8 test',
+    category: 'test',
+    instrument: 'guitar' as const,
+    strings: createStringsFromMidi([64, 76, 88, 96, 102, 108])
+  };
+
+  it('учитывает запас maxFreq: верх MIDI 108 находится детектором', () => {
+    const range = pitchSearchRange(superHigh, 440);
+    // Жёсткие 1400 Гц (~F6) отрезали струны MIDI 90–108 целиком.
+    expect(range.maxFreq).toBeGreaterThan(1400);
+    expect(range.maxFreq).toBeCloseTo(midiToFrequency(108 + 3, 440), 2);
+  });
+
+  it('обычным строям оставляет прежние 1400 Гц как нижнюю границу запаса', () => {
+    expect(pitchSearchRange(DEFAULT_TUNING, 440).maxFreq).toBe(1400);
+    TUNING_PRESETS.forEach(p => {
+      expect(pitchSearchRange(p, 440).maxFreq).toBeGreaterThanOrEqual(1400);
+    });
+  });
 });

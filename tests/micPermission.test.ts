@@ -34,3 +34,32 @@ describe('Подсказки по доступу к микрофону', () => {
     }
   });
 });
+
+describe('мобильные браузеры (#135)', () => {
+  const mobileAgents: Record<string, string> = {
+    chromeIos: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/140.0.7339.111 Mobile/15E148 Safari/604.1',
+    edgeAndroid: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36 EdgA/140.0.0.0',
+    edgeIos: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) EdgiOS/140.0.0.0 Version/17.0 Mobile/15E148 Safari/605.1.15',
+    firefoxIos: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/140.0 Mobile/15E148 Safari/605.1.15'
+  };
+
+  it('различает мобильные браузеры и их десктопные двойники', () => {
+    // CriOS и FxiOS содержат Safari/ в строке, EdgA — Chrome/: без отдельных
+    // токенов они определялись как десктопные chrome/safari/chrome.
+    expect(detectBrowser(mobileAgents.chromeIos)).toBe('chrome-ios');
+    expect(detectBrowser(mobileAgents.edgeAndroid)).toBe('edge');
+    expect(detectBrowser(mobileAgents.edgeIos)).toBe('edge-ios');
+    expect(detectBrowser(mobileAgents.firefoxIos)).toBe('firefox-ios');
+  });
+
+  it('не обещает адрес настроек там, где iOS его не имеет', () => {
+    // На iOS разрешения сайтов живут в системных настройках: несуществующий
+    // chrome:// показывать нельзя, путь обязан вести в «Настройки» iOS.
+    for (const kind of ['chrome-ios', 'edge-ios', 'firefox-ios'] as const) {
+      const help = getMicPermissionHelp(kind);
+      expect(help.settingsUrl, kind).toBeNull();
+      expect(`${help.quickStep} ${help.settingsPath}`, kind).toMatch(/Настройки iOS|систем/);
+      expect(help.quickStep.length, kind).toBeGreaterThan(20);
+    }
+  });
+});
