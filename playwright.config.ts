@@ -37,6 +37,13 @@ const NO_MIC_SPECS = /(smoke|navigation|fretboard|metronome|theme|settings|pwa|r
 export default defineConfig({
   testDir: './tests/e2e',
   fullyParallel: true,
+  // Замеры 2026-12-23 на 8-поточном ноутбуке (#155), полный набор — 573 теста:
+  // на --workers=2 прогон шёл 15,8 мин при CPU 70% в среднем (p95 96%), на
+  // --workers=1 — 17,4 мин при 33% (p95 49%). Тесты ждут реальное время аудио,
+  // поэтому второй воркер даёт ~10% скорости и вдвое больше нагрузки. Локально
+  // жмём к одному — ноутбук остаётся отзывчивым; в CI, как раньше, дефолт
+  // Playwright (там воркеров и так мало, а машину жалеть не нужно).
+  workers: process.env.CI ? undefined : 1,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
   reporter: [['list'], ['html', { open: 'never' }]],

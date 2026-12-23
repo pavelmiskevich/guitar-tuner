@@ -82,3 +82,36 @@ describe('актуальность README (#136)', () => {
     expect(repoFile('README.md')).not.toMatch(/Network-First/i);
   });
 });
+
+describe('нагрузка локальных прогонов Playwright (#155)', () => {
+  // Замеры 2026-12-23 на 8-поточном ноутбуке, полный набор 573 тестов:
+  // --workers=2 — 15,8 мин при CPU 70% (p95 96%), --workers=1 — 17,4 мин
+  // при CPU 33% (p95 49%). Тестов много, но они ждут реальное время аудио,
+  // поэтому второй воркер даёт +10% скорости и вдвое больше нагрузки.
+  it('конфиг ограничивает локальные воркеры одним, в CI остаётся дефолт', () => {
+    const cfg = repoFile('playwright.config.ts');
+    expect(cfg).toMatch(/workers:\s*process\.env\.CI\s*\?\s*undefined\s*:\s*1/);
+  });
+
+  it('док e2e документирует замеры нагрузки и команду ускорения', () => {
+    const doc = repoFile('tests/e2e/README.md');
+    expect(doc).toMatch(/--workers=\d+/);
+    expect(doc).toMatch(/CPU/i);
+  });
+
+  // Контрольные: предел воркеров не должен сломать то, из-за чего набор гоняют целиком.
+  it('матрица браузеров и фильтры микрофона на месте', () => {
+    const cfg = repoFile('playwright.config.ts');
+    for (const name of ['chromium-desktop', 'chromium-mobile', 'firefox-desktop', 'webkit-mobile', 'chromium-realmic']) {
+      expect(cfg).toContain(`'${name}'`);
+    }
+    expect(cfg).toMatch(/grepInvert:\s*\/@mic/);
+    expect(cfg).toContain('fullyParallel: true');
+  });
+
+  it('CI гоняет полный набор без явного --workers', () => {
+    const ci = repoFile('.github/workflows/ci.yml');
+    expect(ci).toContain('npm run test:e2e');
+    expect(ci).not.toMatch(/--workers/);
+  });
+});
