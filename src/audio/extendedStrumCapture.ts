@@ -13,6 +13,7 @@ export class ExtendedStrumCapture {
   private readonly buffer: Float32Array;
   private writeAt = 0;
   private filled = 0;
+  private total = 0;
   readonly windowMs: number;
 
   private constructor(node: AudioWorkletNode, sampleRate: number) {
@@ -53,19 +54,27 @@ export class ExtendedStrumCapture {
     this.buffer.set(samples.subarray(first), 0);
     this.writeAt = (this.writeAt + samples.length) % this.buffer.length;
     this.filled = Math.min(this.filled + samples.length, this.buffer.length);
+    this.total += samples.length;
+  }
+
+  /** Кольцо заполнено целиком: полное окно анализа готово. */
+  isReady(): boolean {
+    return this.filled >= this.buffer.length;
+  }
+
+  /** Миллисекунды пути, прошедшие в кольцо с момента подключения. */
+  streamMs(): number {
+    return (this.total / this.sampleRate) * 1000;
   }
 
   /**
-   * Последнее окно захвата. Пока поток не пополнил кольцо хотя бы на один
-   * блок, возвращает заполненную часть: короткое окно проигрывает полному в
-   * разделении низких нот (как поведение до #74), но первый удар сразу после
-   * запуска микрофона не исчезает молча без результата (ревью #107).
+   * Последнее полное окно. До заполнения кольца null: анализ заполненной
+   * части путает соседние низкие ноты (#74), а экран дожидается заполнения
+   * (STRUM_FILL_WAIT_MS), поэтому удар сразу после запуска микрофона не
+   * теряется молча (ревью #107).
    */
   read(): { samples: Float32Array; sampleRate: number } | null {
-    if (this.filled === 0) return null;
-    if (this.filled < this.buffer.length) {
-      return { samples: this.buffer.slice(0, this.filled), sampleRate: this.sampleRate };
-    }
+    if (!this.isReady()) return null;
     const samples = new Float32Array(this.buffer.length);
     samples.set(this.buffer.subarray(this.writeAt));
     samples.set(this.buffer.subarray(0, this.writeAt), this.buffer.length - this.writeAt);

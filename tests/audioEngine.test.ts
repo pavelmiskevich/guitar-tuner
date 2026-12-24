@@ -711,19 +711,42 @@ describe('AudioEngine: захват удара при высокой часто�
     expect(node.port.close).toHaveBeenCalledOnce();
   });
 
-  it('первый удар сразу после запуска отдаёт заполненную часть, а не null (#74, ревью)', async () => {
+  it('окно готово только когда кольцо заполнено, а не на первых блоках (#74, ревью)', async () => {
     FakeAudioContext.sampleRate = 96_000;
     const engine = new AudioEngine();
     await engine.start();
     const [node] = FakeAudioWorkletNode.instances;
+    expect(engine.isCaptureWindowReady()).toBe(false);
     expect(engine.getRecentSamples()).toBeNull();
 
-    const first = Float32Array.from({ length: 1024 }, (_, index) => index / 1024);
-    node.port.onmessage?.({ data: first });
+    // 3/4 кольца: анализ на коротком окне путает соседние низкие ноты,
+    // поэтому до заполнения результат не отдаётся.
+    const chunk = Float32Array.from({ length: 1024 }, (_, index) => index / 1024);
+    for (let sent = 0; sent < 24; sent++) node.port.onmessage?.({ data: chunk });
+    expect(engine.isCaptureWindowReady()).toBe(false);
+    expect(engine.getRecentSamples()).toBeNull();
 
-    const captured = engine.getRecentSamples();
-    expect(captured?.sampleRate).toBe(48_000);
-    expect(captured?.samples).toEqual(first);
+    for (let sent = 24; sent < CAPTURE_LENGTH / 1024; sent++) node.port.onmessage?.({ data: chunk });
+    expect(engine.isCaptureWindowReady()).toBe(true);
+    expect(engine.getRecentSamples()?.samples.length).toBe(CAPTURE_LENGTH);
+    engine.stop();
+  });
+
+  it('getCaptureStreamMs() считает путь временем потока, а не часов (ревью #107)', async () => {
+    // Под нагрузкой устройство отстаёт от реального времени: экран обязан
+    // отсчитывать готовность окна по отсчётам, реально записанным в кольцо.
+    FakeAudioContext.sampleRate = 96_000;
+    const engine = new AudioEngine();
+    await engine.start();
+    const [node] = FakeAudioWorkletNode.instances;
+    expect(engine.getCaptureStreamMs()).toBe(0);
+
+    const chunk = Float32Array.from({ length: 1024 }, (_, index) => index / 1024);
+    node.port.onmessage?.({ data: chunk });
+    expect(engine.getCaptureStreamMs()).toBeCloseTo((1024 / 48_000) * 1000, 6);
+
+    node.port.onmessage?.({ data: chunk });
+    expect(engine.getCaptureStreamMs()).toBeCloseTo((2048 / 48_000) * 1000, 6);
     engine.stop();
   });
 
@@ -745,6 +768,8 @@ describe('AudioEngine: захват удара при высокой часто�
     expect(captured?.samples.length).toBe(CAPTURE_LENGTH);
     expect(captured?.sampleRate).toBe(192_000);
     expect(engine.getCaptureWindowMs()).toBeCloseTo(CAPTURE_LENGTH / 192_000 * 1000, 6);
+    // Через анализатор время потока неизвестно: потребитель живёт прежними часами.
+    expect(engine.getCaptureStreamMs()).toBeNull();
     engine.stop();
   });
 });
