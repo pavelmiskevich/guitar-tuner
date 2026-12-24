@@ -357,11 +357,13 @@ const App: React.FC = () => {
         theme={theme}
         onThemeChange={setTheme}
         onCustomTuningCreated={(tuning) => {
-          setCustomTunings(loadSavedCustomTunings());
+          // Обновляем состояние локально: перечитывание хранилища может упасть
+          // сразу после успешной записи и стереть список (ревью #78).
+          setCustomTunings(prev => [...prev.filter(t => t.id !== tuning.id), tuning]);
           setCurrentTuning(tuning);
         }}
         onCustomTuningDeleted={(id) => {
-          setCustomTunings(loadSavedCustomTunings());
+          setCustomTunings(prev => prev.filter(t => t.id !== id));
           // Удалили активный строй — откатываемся на стандартный, иначе тюнер
           // остался бы настроен на то, чего больше нет в списке.
           setCurrentTuning((prev) => (prev.id === id ? DEFAULT_TUNING : prev));

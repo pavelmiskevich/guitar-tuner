@@ -15,6 +15,26 @@ async function failNextCustomTuningWrite(page: Page, errorName: 'QuotaExceededEr
   }, errorName);
 }
 
+async function failCustomTuningReadsAfterNextWrite(page: Page) {
+  // Модель «запись прошла, а хранилище тут же стало нечитаемым»: любое
+  // чтение gt_custom_tunings после ближайшей успешной записи бросает.
+  await page.evaluate(() => {
+    const setItem = Storage.prototype.setItem;
+    const getItem = Storage.prototype.getItem;
+    let brokeAfterWrite = false;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'gt_custom_tunings') brokeAfterWrite = true;
+      setItem.call(this, key, value);
+    };
+    Storage.prototype.getItem = function (key) {
+      if (brokeAfterWrite && key === 'gt_custom_tunings') {
+        throw new DOMException('Чтение строя отклонено', 'SecurityError');
+      }
+      return getItem.call(this, key);
+    };
+  });
+}
+
 test.describe('настройки', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
@@ -191,6 +211,42 @@ test.describe('настройки', () => {
 
     await expect(subtitle).toContainText('Standard E');
     await expect(page.getByTestId('tuning-select').getByRole('option', { name: 'Мой строй' })).toHaveCount(0);
+  });
+
+  test('сбой чтения после успешной записи сохраняет строй в списке (#78)', async ({ page }) => {
+    await failCustomTuningReadsAfterNextWrite(page);
+    await page.getByTestId('custom-tuning-create').click();
+    await page.getByTestId('custom-tuning-name').fill('Мой строй');
+    await page.getByTestId('custom-tuning-save').click();
+
+    // Запись в хранилище прошла, но ближайшее же чтение падает: список
+    // строёв и селектор должны остаться по локальному состоянию.
+    await expect(page.getByTestId('custom-tuning-delete')).toHaveCount(1);
+    await expect(page.getByTestId('settings-modal')).toContainText('Мой строй');
+
+    await page.getByTestId('settings-close').click();
+    await expect(page.getByTestId('tuning-select').getByRole('option', { name: 'Мой строй' })).toBeAttached();
+    await expect(page.getByTestId('header-subtitle')).toContainText('Мой строй');
+  });
+
+  test('сбой чтения после успешного удаления сохраняет остальные строи (#78)', async ({ page }) => {
+    for (const name of ['Строй А', 'Строй Б']) {
+      await page.getByTestId('custom-tuning-create').click();
+      await page.getByTestId('custom-tuning-name').fill(name);
+      await page.getByTestId('custom-tuning-save').click();
+    }
+
+    await failCustomTuningReadsAfterNextWrite(page);
+    await page.getByRole('button', { name: 'Удалить пользовательский строй Строй А' }).click();
+
+    await expect(page.getByTestId('custom-tuning-delete')).toHaveCount(1);
+    await expect(page.getByTestId('settings-modal')).toContainText('Строй Б');
+    await expect(page.getByTestId('settings-modal')).not.toContainText('Строй А');
+    // Активный строй (Б) не должен откатываться из-за неудачного перечитывания.
+    await expect(page.getByTestId('header-subtitle')).toContainText('Строй Б');
+
+    await page.getByTestId('settings-close').click();
+    await expect(page.getByTestId('tuning-select').getByRole('option', { name: 'Строй Б' })).toBeAttached();
   });
 
   test('настройки переживают перезагрузку', async ({ page }) => {

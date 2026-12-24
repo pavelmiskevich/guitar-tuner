@@ -137,7 +137,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
 
     setCustomTuningError(null);
-    setCustomTunings(loadSavedCustomTunings());
+    // Список обновляем локальным состоянием, а не перечитыванием хранилища:
+    // сбой чтения сразу после успешной записи не должен стирать строёв,
+    // которые там точно есть (ревью #78).
+    setCustomTunings(prev => [...prev.filter(t => t.id !== newTuning.id), newTuning]);
     setIsCreatingCustom(false);
     setNewTuningName('');
     onCustomTuningCreated?.(newTuning);
@@ -150,7 +153,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
 
     setCustomTuningError(null);
-    setCustomTunings(loadSavedCustomTunings());
+    setCustomTunings(prev => prev.filter(t => t.id !== id));
     onCustomTuningDeleted?.(id);
   };
 
