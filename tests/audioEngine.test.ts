@@ -710,4 +710,41 @@ describe('AudioEngine: захват удара при высокой часто�
     engine.stop();
     expect(node.port.close).toHaveBeenCalledOnce();
   });
+
+  it('первый удар сразу после запуска отдаёт заполненную часть, а не null (#74, ревью)', async () => {
+    FakeAudioContext.sampleRate = 96_000;
+    const engine = new AudioEngine();
+    await engine.start();
+    const [node] = FakeAudioWorkletNode.instances;
+    expect(engine.getRecentSamples()).toBeNull();
+
+    const first = Float32Array.from({ length: 1024 }, (_, index) => index / 1024);
+    node.port.onmessage?.({ data: first });
+
+    const captured = engine.getRecentSamples();
+    expect(captured?.sampleRate).toBe(48_000);
+    expect(captured?.samples).toEqual(first);
+    engine.stop();
+  });
+
+  it('движок без узла с нулевым выходом ловит исключение и сохраняет захват через AnalyserNode (#74, ревью)', async () => {
+    // Так ведёт себя браузер, не принимающий numberOfOutputs: 0: конструктор
+    // бросает — захват обязан остаться на прежнем коротком окне через анализатор.
+    vi.stubGlobal('AudioWorkletNode', class {
+      constructor() {
+        throw new TypeError('numberOfOutputs must be positive');
+      }
+    });
+    FakeAudioContext.sampleRate = 192_000;
+    const engine = new AudioEngine();
+
+    await engine.start();
+
+    expect(engine.getState()).toBe('running');
+    const captured = engine.getRecentSamples();
+    expect(captured?.samples.length).toBe(CAPTURE_LENGTH);
+    expect(captured?.sampleRate).toBe(192_000);
+    expect(engine.getCaptureWindowMs()).toBeCloseTo(CAPTURE_LENGTH / 192_000 * 1000, 6);
+    engine.stop();
+  });
 });

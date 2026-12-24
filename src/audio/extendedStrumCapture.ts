@@ -6,7 +6,7 @@ export const CAPTURE_LENGTH = 32_768;
 export const CAPTURE_REFERENCE_RATE = 48_000;
 const PROCESSOR_NAME = 'strum-capture';
 
-/** Последнее полное окно прореженных отсчётов; сообщения поступают по порядку. */
+/** Последнее окно прореженных отсчётов; сообщения поступают по порядку. */
 export class ExtendedStrumCapture {
   private readonly node: AudioWorkletNode;
   private readonly sampleRate: number;
@@ -55,8 +55,17 @@ export class ExtendedStrumCapture {
     this.filled = Math.min(this.filled + samples.length, this.buffer.length);
   }
 
+  /**
+   * Последнее окно захвата. Пока поток не пополнил кольцо хотя бы на один
+   * блок, возвращает заполненную часть: короткое окно проигрывает полному в
+   * разделении низких нот (как поведение до #74), но первый удар сразу после
+   * запуска микрофона не исчезает молча без результата (ревью #107).
+   */
   read(): { samples: Float32Array; sampleRate: number } | null {
-    if (this.filled < this.buffer.length) return null;
+    if (this.filled === 0) return null;
+    if (this.filled < this.buffer.length) {
+      return { samples: this.buffer.slice(0, this.filled), sampleRate: this.sampleRate };
+    }
     const samples = new Float32Array(this.buffer.length);
     samples.set(this.buffer.subarray(this.writeAt));
     samples.set(this.buffer.subarray(0, this.writeAt), this.buffer.length - this.writeAt);
