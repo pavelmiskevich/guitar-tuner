@@ -81,6 +81,41 @@ test.describe('гриф', () => {
         await expect(first).toBeFocused();
       }
     });
+
+    test('каподастр на 5-м ладу: полоска целиком в грифе, открытые от него ячейки доступны (#83)', async ({ page }) => {
+      await page.getByTestId('fb-capo').selectOption('5');
+      const lefty = page.getByTestId('fb-lefty');
+      for (const leftHanded of [false, true]) {
+        await lefty.setChecked(leftHanded);
+
+        // Каподастр стоит на левом краю видимого диапазона — затени за собой нечего.
+        await expect(page.getByTestId('fb-behind-capo')).toHaveCount(0);
+        const label = page.getByTestId('fb-capo-label');
+        await expect(label).toHaveText('CAPO 5');
+        // Без правки первый лад диапазона прижат к краю, и полоска (x = getFretX(5) − 6)
+        // уезжает за viewBox: у правши с −6, у левши с 854 при ширине 12.
+        const stripX = Number(await page.locator('g:has([data-testid="fb-capo-label"]) > rect').getAttribute('x'));
+        expect(stripX).toBeGreaterThanOrEqual(0);
+        expect(stripX + 12).toBeLessThanOrEqual(860);
+
+        // Ячейка на ладу каподастра — полноценная: не нулевая зона, клик ставит
+        // маркер, нота — открытая струна, поднятая каподастром (A2), в подписи
+        // физический лад, Home с клавиатуры ведёт на неё.
+        const cell = page.getByTestId('fb-cell-0-5');
+        // Маркер одного лада на струну: если от прошлого прохода остался — снять,
+        // иначе клик ниже не поставит маркер, а сбросит его.
+        if (await cell.locator('[data-highlighted="true"]').count()) {
+          await cell.click();
+        }
+        const width = await cell.locator('.fb-cell-hit').getAttribute('width');
+        expect(Number(width), 'ширина зоны нажатия 5-го лада').toBeGreaterThan(0);
+        await cell.click();
+        await expect(cell.locator('[data-highlighted="true"]')).toHaveCount(1);
+        await expect(page.getByTestId('fb-last-note')).toContainText('Струна 6, Лад 5: A2');
+        await page.getByTestId('fb-cell-0-12').press('Home');
+        await expect(cell).toBeFocused();
+      }
+    });
   });
 
   test('каподастр меняет подсветку', async ({ page }) => {
