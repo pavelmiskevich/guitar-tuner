@@ -75,6 +75,48 @@ test.describe('гриф', () => {
     }).toPass();
   });
 
+  test('маркер открытой струны остаётся внутри зоны нажатия у левши (#82)', async ({ page }) => {
+    await page.getByTestId('fb-mode-explore').click();
+    const cell = page.getByTestId('fb-cell-0-0');
+    await cell.press('Enter');
+    await expect(cell.locator('[data-highlighted="true"]')).toHaveCount(1);
+
+    const readGeometry = () => cell.evaluate((element) => {
+      const hit = element.querySelector('.fb-cell-hit')!;
+      const marker = element.querySelector('[data-highlighted="true"] circle')!;
+      const label = element.querySelector('[data-highlighted="true"] text')!;
+      const hitLeft = Number(hit.getAttribute('x'));
+      return {
+        hitLeft,
+        hitRight: hitLeft + Number(hit.getAttribute('width')),
+        markerX: Number(marker.getAttribute('cx')),
+        labelX: Number(label.getAttribute('x')),
+      };
+    });
+
+    const rightHanded = await readGeometry();
+    expect(rightHanded.markerX).toBeGreaterThan(rightHanded.hitLeft);
+    expect(rightHanded.markerX).toBeLessThan(rightHanded.hitRight);
+    expect(rightHanded.labelX).toBe(rightHanded.markerX);
+
+    await page.getByTestId('fb-lefty').check();
+    const leftHanded = await readGeometry();
+    expect(leftHanded.markerX).toBeGreaterThan(leftHanded.hitLeft);
+    expect(leftHanded.markerX).toBeLessThan(leftHanded.hitRight);
+    expect(leftHanded.labelX).toBe(leftHanded.markerX);
+
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByTestId('fb-export').click();
+    const stream = await (await downloadPromise).createReadStream();
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) chunks.push(chunk as Buffer);
+    const exportedMarker = await page.evaluate((markup) => {
+      const doc = new DOMParser().parseFromString(markup, 'image/svg+xml');
+      return doc.querySelector('[data-testid="fb-cell-0-0"] [data-highlighted="true"] circle')?.getAttribute('cx');
+    }, Buffer.concat(chunks).toString('utf8'));
+    expect(exportedMarker).toBe(String(leftHanded.markerX));
+  });
+
   test('кнопка «Поделиться» кладёт в буфер ссылку с параметрами схемы', async ({
     page,
     context,
