@@ -56,6 +56,21 @@ class FakeAnalyser {
   disconnect(): void {}
 }
 
+class FakeAudioWorkletNode {
+  static instances: FakeAudioWorkletNode[] = [];
+  readonly options: AudioWorkletNodeOptions;
+  readonly port = {
+    onmessage: null as ((event: { data: Float32Array }) => void) | null,
+    close: vi.fn()
+  };
+  readonly disconnect = vi.fn();
+
+  constructor(_context: FakeAudioContext, _name: string, options: AudioWorkletNodeOptions) {
+    this.options = options;
+    FakeAudioWorkletNode.instances.push(this);
+  }
+}
+
 class FakeAudioContext extends EventTarget {
   static instances: FakeAudioContext[] = [];
   /** Сбой при создании графа — для проверки освобождения ресурсов. */
@@ -67,6 +82,7 @@ class FakeAudioContext extends EventTarget {
   readonly sampleRate = FakeAudioContext.sampleRate;
   /** Старые Safari меняют состояние, не присылая `statechange`. */
   silentStateChanges = false;
+  readonly audioWorklet = { addModule: vi.fn(async () => {}) };
   readonly analysers: FakeAnalyser[] = [];
   suspendCalls = 0;
 
@@ -168,6 +184,8 @@ beforeEach(() => {
   FakeAudioContext.instances = [];
   FakeAudioContext.failSourceCreation = false;
   FakeAudioContext.sampleRate = 48000;
+  FakeAudioWorkletNode.instances = [];
+  vi.stubGlobal('AudioWorkletNode', FakeAudioWorkletNode);
   getUserMedia = vi.fn(async () => new FakeStream());
   fakeDocument = Object.assign(new EventTarget(), { hidden: false });
 
@@ -664,6 +682,94 @@ describe('AudioEngine: окно анализатора при прорежива
     expect(Number.isInteger(Math.log2(fftSize))).toBe(true);
     expect(fftSize).toBeGreaterThanOrEqual(ANALYSIS_LENGTH * 2);
     expect(fftSize).toBeLessThanOrEqual(32768);
+    engine.stop();
+  });
+});
+
+describe('AudioEngine: захват удара при высокой частоте дискретизации (#74)', () => {
+  it.each([
+    { sampleRate: 88_200, factor: 2 },
+    { sampleRate: 96_000, factor: 2 },
+    { sampleRate: 192_000, factor: 4 },
+  ])('при $sampleRate Гц сохраняет последнее полное окно без разрывов (#74)', async ({ sampleRate, factor }) => {
+    FakeAudioContext.sampleRate = sampleRate;
+    const engine = new AudioEngine();
+    await engine.start();
+    const [node] = FakeAudioWorkletNode.instances;
+    expect(node.options.processorOptions).toEqual({ factor });
+    expect(engine.getRecentSamples()).toBeNull();
+    const outputRate = sampleRate / factor;
+    const windowLength = Math.round(CAPTURE_LENGTH * outputRate / 48_000);
+    expect(engine.getCaptureWindowMs()).toBeCloseTo(windowLength / outputRate * 1000, 6);
+
+    const input = Float32Array.from({ length: CAPTURE_LENGTH + 1024 }, (_, index) => index);
+    for (let offset = 0; offset < input.length; offset += 1024) {
+      node.port.onmessage?.({ data: input.subarray(offset, offset + 1024) });
+    }
+    expect(engine.getRecentSamples()).toEqual({ samples: input.slice(-windowLength), sampleRate: outputRate });
+    engine.stop();
+    expect(node.port.close).toHaveBeenCalledOnce();
+  });
+
+  it('окно готово только когда кольцо заполнено, а не на первых блоках (#74, ревью)', async () => {
+    FakeAudioContext.sampleRate = 96_000;
+    const engine = new AudioEngine();
+    await engine.start();
+    const [node] = FakeAudioWorkletNode.instances;
+    expect(engine.isCaptureWindowReady()).toBe(false);
+    expect(engine.getRecentSamples()).toBeNull();
+
+    // 3/4 кольца: анализ на коротком окне путает соседние низкие ноты,
+    // поэтому до заполнения результат не отдаётся.
+    const chunk = Float32Array.from({ length: 1024 }, (_, index) => index / 1024);
+    for (let sent = 0; sent < 24; sent++) node.port.onmessage?.({ data: chunk });
+    expect(engine.isCaptureWindowReady()).toBe(false);
+    expect(engine.getRecentSamples()).toBeNull();
+
+    for (let sent = 24; sent < CAPTURE_LENGTH / 1024; sent++) node.port.onmessage?.({ data: chunk });
+    expect(engine.isCaptureWindowReady()).toBe(true);
+    expect(engine.getRecentSamples()?.samples.length).toBe(CAPTURE_LENGTH);
+    engine.stop();
+  });
+
+  it('getCaptureStreamMs() считает путь временем потока, а не часов (ревью #107)', async () => {
+    // Под нагрузкой устройство отстаёт от реального времени: экран обязан
+    // отсчитывать готовность окна по отсчётам, реально записанным в кольцо.
+    FakeAudioContext.sampleRate = 96_000;
+    const engine = new AudioEngine();
+    await engine.start();
+    const [node] = FakeAudioWorkletNode.instances;
+    expect(engine.getCaptureStreamMs()).toBe(0);
+
+    const chunk = Float32Array.from({ length: 1024 }, (_, index) => index / 1024);
+    node.port.onmessage?.({ data: chunk });
+    expect(engine.getCaptureStreamMs()).toBeCloseTo((1024 / 48_000) * 1000, 6);
+
+    node.port.onmessage?.({ data: chunk });
+    expect(engine.getCaptureStreamMs()).toBeCloseTo((2048 / 48_000) * 1000, 6);
+    engine.stop();
+  });
+
+  it('движок без узла с нулевым выходом ловит исключение и сохраняет захват через AnalyserNode (#74, ревью)', async () => {
+    // Так ведёт себя браузер, не принимающий numberOfOutputs: 0: конструктор
+    // бросает — захват обязан остаться на прежнем коротком окне через анализатор.
+    vi.stubGlobal('AudioWorkletNode', class {
+      constructor() {
+        throw new TypeError('numberOfOutputs must be positive');
+      }
+    });
+    FakeAudioContext.sampleRate = 192_000;
+    const engine = new AudioEngine();
+
+    await engine.start();
+
+    expect(engine.getState()).toBe('running');
+    const captured = engine.getRecentSamples();
+    expect(captured?.samples.length).toBe(CAPTURE_LENGTH);
+    expect(captured?.sampleRate).toBe(192_000);
+    expect(engine.getCaptureWindowMs()).toBeCloseTo(CAPTURE_LENGTH / 192_000 * 1000, 6);
+    // Через анализатор время потока неизвестно: потребитель живёт прежними часами.
+    expect(engine.getCaptureStreamMs()).toBeNull();
     engine.stop();
   });
 });

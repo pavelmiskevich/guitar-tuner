@@ -15,7 +15,7 @@ import {
 } from '../../audio/chordAnalyzer';
 import { ChordDiagramSVG } from './ChordDiagramSVG';
 import { SteadyPitchGate } from '../../domain/tuneStability';
-import { StrumCapture, STRUM_WAIT_MS } from '../../audio/strumCapture';
+import { StrumCapture, STRUM_FILL_WAIT_MS, STRUM_SETTLE_MS, STRUM_WAIT_MS } from '../../audio/strumCapture';
 import { useMicrophone } from '../../audio/useMicrophone';
 import { MicBar, MicErrorBanner } from '../../ui/MicBar';
 import { ArrowRight, RotateCcw, Play, CheckCircle2 } from 'lucide-react';
@@ -157,25 +157,43 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
     if (!isCapturingStrum) return;
     const capture = new StrumCapture(performance.now(), sharedAudioEngine.getCaptureWindowMs());
     let finished = false;
+    let fillDeadline: number | null = null;
+    let onsetStreamMs: number | null = null;
 
     const advance = (rmsDb: number | null) => {
       if (finished) return;
       const state = capture.update(rmsDb, performance.now());
       setCaptureProgress(Math.round(state.progress * 100));
       if (state.phase === 'recording') {
+        if (onsetStreamMs === null) onsetStreamMs = sharedAudioEngine.getCaptureStreamMs();
         setStrumPhase('recording');
       } else if (state.phase === 'timeout') {
         finished = true;
         setStrumPhase('timeout');
       } else if (state.phase === 'ready') {
-        finished = true;
-        const captured = sharedAudioEngine.getRecentSamples();
+        // Часы говорят «окно заполнено», но под нагрузкой устройство отстаёт
+        // от реального времени, и удар ещё не лёг в кольцо целиком. Окно
+        // считается заполненным, когда в потоке после удара прошло settle +
+        // окно; иначе ждём до STRUM_FILL_WAIT_MS, а не молча сбрасываем
+        // результат (#74, ревью #107).
+        const streamMs = sharedAudioEngine.getCaptureStreamMs();
+        const filled =
+          streamMs === null || onsetStreamMs === null
+            ? true
+            : streamMs - onsetStreamMs >= STRUM_SETTLE_MS + sharedAudioEngine.getCaptureWindowMs();
+        const captured = filled ? sharedAudioEngine.getRecentSamples() : null;
         if (captured) {
+          finished = true;
           setStringStatuses(
             analyzeChordStrum(captured.samples, captured.sampleRate, selectedVoicing, tuning, inTuneThreshold, a4)
           );
+          setStrumPhase('idle');
+        } else if (fillDeadline === null) {
+          fillDeadline = performance.now() + STRUM_FILL_WAIT_MS;
+        } else if (performance.now() >= fillDeadline) {
+          finished = true;
+          setStrumPhase('idle');
         }
-        setStrumPhase('idle');
       }
     };
 
