@@ -9,7 +9,7 @@ export interface StringSpec {
   inharmonicityB?: number;
 }
 
-export type InstrumentType = 'guitar' | 'bass' | 'ukulele' | 'guitar7' | 'guitar12';
+type InstrumentType = 'guitar' | 'bass' | 'ukulele' | 'guitar7' | 'guitar12';
 
 export interface Tuning {
   id: string;
