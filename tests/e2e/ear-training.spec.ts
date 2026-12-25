@@ -38,6 +38,41 @@ async function answerCorrectly(page: Page): Promise<number> {
   throw new Error('Ни один вариант не оказался правильным');
 }
 
+test.describe('унисонные струны (#77)', () => {
+  const tunings = [
+    { name: '12-струнный пресет', link: 'tuning=12-string-std', random: 9.5 / 12, equivalent: 8 },
+    { name: 'пользовательский строй', link: 'tuning=custom-unison&strings=40.59.64.59&inst=guitar', random: 3.5 / 4, equivalent: 1 },
+  ];
+
+  for (const { name, link, random, equivalent } of tunings) {
+    test.describe(name, () => {
+      test.beforeEach(async ({ page }) => {
+        await page.goto(`/#tab=ear-training&${link}`);
+        await page.evaluate((value) => { Math.random = () => value; }, random);
+        await page.getByTestId('et-mode-string').click();
+      });
+
+      test('засчитывает кнопку другой струны той же высоты', async ({ page }) => {
+        const answer = page.getByTestId(`et-answer-${equivalent}`);
+        await expect(answer).toContainText('(B3)');
+        await answer.click();
+
+        await expect(page.getByTestId('et-score')).toContainText('1 / 1');
+        await expect(page.getByTestId('et-streak')).toContainText('1');
+        await expect(page.getByTestId('et-announcement')).toContainText('Правильно!');
+      });
+
+      test('засчитывает унисон, сыгранный в микрофон', async ({ page }) => {
+        await page.getByTestId('et-input-guitar').click();
+        await expect(page.getByTestId('et-guitar-hint')).toBeVisible();
+        await page.evaluate((freq) => window.__fakeMic.setFrequency(freq), noteFrequency('B3'));
+        await expect(page.getByTestId('et-score')).toContainText('1 / 1', { timeout: 12_000 });
+        await expect(page.getByTestId('et-streak')).toContainText('1');
+      });
+    });
+  }
+});
+
 test.describe('тренажёр слуха', () => {
   test.beforeEach(async ({ page }, testInfo) => {
     await page.goto('/');

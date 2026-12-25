@@ -16,7 +16,7 @@ export interface EarQuestion {
   /** MIDI звучащей ноты; 0 — вопрос про аккорд. */
   targetMidi: number;
   options: string[];
-  correctIndex: number;
+  correctIndices: readonly number[];
   explanation: string;
   notesToPlay: { freq: number; delay: number }[];
 }
@@ -64,7 +64,7 @@ function noteQuestion(tuning: Tuning, notation: NotationSystem, a4: number, rand
     targetLabel: `${targetName} (${target.name}${target.octave})`,
     targetMidi: target.midi,
     options,
-    correctIndex: options.indexOf(targetName),
+    correctIndices: [options.indexOf(targetName)],
     explanation: `Звучала нота ${targetName}${target.octave} (${targetFreq.toFixed(1)} Гц) на ${tuning.strings[strIdx]?.stringNumber}-й струне, ${fret}-й лад.`,
     notesToPlay: [{ freq: targetFreq, delay: 0 }]
   };
@@ -74,14 +74,23 @@ function stringQuestion(tuning: Tuning, notation: NotationSystem, a4: number, ra
   const strIdx = randomInt(random, tuning.strings.length);
   const str = tuning.strings[strIdx];
   const name = formatNoteName(str.open.name, notation);
+  const pitchLabel = `${name}${str.open.octave}`;
   const freq = midiToFrequency(str.open.midi, a4);
+  // На слух унисонные струны неразличимы, даже если у них разные номера.
+  const correctIndices = tuning.strings.flatMap((string, index) =>
+    string.open.midi === str.open.midi ? [index] : []
+  );
+  const stringNumbers = correctIndices.map(index => tuning.strings[index].stringNumber).join(', ');
+  const explanation = correctIndices.length === 1
+    ? `Звучала открытая ${str.stringNumber}-я струна: ${pitchLabel} (${freq.toFixed(1)} Гц).`
+    : `Нота ${pitchLabel} (${freq.toFixed(1)} Гц) соответствует открытым струнам ${stringNumbers}.`;
 
   return {
-    targetLabel: `${str.stringNumber}-я струна (${name}${str.open.octave})`,
+    targetLabel: `${str.stringNumber}-я струна (${pitchLabel})`,
     targetMidi: str.open.midi,
     options: tuning.strings.map(s => `${s.stringNumber}-я струна (${formatNoteName(s.open.name, notation)}${s.open.octave})`),
-    correctIndex: strIdx,
-    explanation: `Звучала открытая ${str.stringNumber}-я струна: ${name}${str.open.octave} (${freq.toFixed(1)} Гц).`,
+    correctIndices,
+    explanation,
     notesToPlay: [{ freq, delay: 0 }]
   };
 }
@@ -120,7 +129,7 @@ function chordQualityQuestion(tuning: Tuning, notation: NotationSystem, a4: numb
     targetLabel: `${chordName} (${isMajor ? 'Мажор' : 'Минор'})`,
     targetMidi: 0,
     options: QUALITY_OPTIONS,
-    correctIndex: isMajor ? 0 : 1,
+    correctIndices: [isMajor ? 0 : 1],
     explanation: `Звучал аккорд ${chordName} — это ${isMajor ? 'мажорное' : 'минорное'} трезвучие.`,
     notesToPlay: notes
   };
