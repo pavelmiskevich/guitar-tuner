@@ -340,6 +340,13 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       shownLevelDbRef.current = -100;
       activeTrackRef.current = null;
       lastFreqRef.current = 0;
+      // Струна засчитана, а мастер ещё не успел шагнуть: остановка или обрыв
+      // потока отменяют отложенный автошаг — переключение при выключенном
+      // микрофоне бессмысленно (#80).
+      if (stableTimerRef.current) {
+        clearTimeout(stableTimerRef.current);
+        stableTimerRef.current = null;
+      }
     }
   }, [isListening]);
 
