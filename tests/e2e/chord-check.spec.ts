@@ -8,13 +8,19 @@ for (const sampleRate of [48_000, 96_000, 192_000]) {
       window.AudioContext = class extends NativeAudioContext {
         constructor(options?: AudioContextOptions) {
           super({ ...options, sampleRate: rate });
+        }
+
+        // При передаче между двумя AudioContext браузер может сдвинуть
+        // частоты баса. Генерируем аккорд в контексте захвата, сохраняя
+        // штатное прореживание и доставку отсчётов через MessagePort.
+        override createMediaStreamSource(): MediaStreamAudioSourceNode {
           document.documentElement.dataset.captureSampleRate = String(this.sampleRate);
+          return window.__fakeMic.createChordSource(this) as unknown as MediaStreamAudioSourceNode;
         }
       };
     }, sampleRate);
     await page.goto('/#tab=chord-check&tuning=bass-5');
     await page.getByTestId('cc-mode-strum').click();
-    await page.evaluate(() => window.__fakeMic.setLevel(-200));
     await page.getByTestId('cc-strum-start').click();
     await expect(page.getByTestId('cc-strum-waiting')).toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('data-capture-sample-rate', String(sampleRate));

@@ -8,6 +8,7 @@ interface FakeMic {
    * делится поровну, суммарно — как у одной ноты. setFrequency возвращает одну ноту.
    */
   setChord(freqs: number[]): void;
+  createChordSource(context: AudioContext): GainNode;
   /** Уровень сигнала в dBFS: реальная гитара через микрофон телефона даёт около -60. */
   setLevel(dbfs: number): void;
   /** Имитация отказа в доступе: getUserMedia начинает отклоняться, как при запрете. */
@@ -101,12 +102,22 @@ export async function installFakeMic(page: Page): Promise<void> {
       chordBus = null;
     }
 
+    let directInput: { context: AudioContext; output: GainNode } | null = null;
+
     function applyChord(freqs: number[]): void {
+      if (directInput) {
+        playChord(directInput.context, directInput.output, freqs);
+        return;
+      }
       ensureGraph();
       if (!ctx || !master || !monoBus) return;
+      monoBus.gain.setValueAtTime(0, ctx.currentTime);
+      playChord(ctx, master, freqs);
+    }
+
+    function playChord(ctx: AudioContext, master: GainNode, freqs: number[]): void {
       stopChord();
       const t = ctx.currentTime;
-      monoBus.gain.setValueAtTime(0, t);
       chordBus = ctx.createGain();
       chordBus.gain.value = 1 / Math.max(1, freqs.length);
       chordBus.connect(master);
@@ -156,6 +167,12 @@ export async function installFakeMic(page: Page): Promise<void> {
       },
       setCents(note: string, cents: number, a4 = 440) {
         applyFrequency(noteToFrequency(note, cents, a4));
+      },
+      createChordSource(context: AudioContext) {
+        const output = context.createGain();
+        output.gain.value = 0;
+        directInput = { context, output };
+        return output;
       },
       setChord(freqs: number[]) {
         applyChord(freqs);
