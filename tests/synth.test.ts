@@ -81,12 +81,17 @@ const h = vi.hoisted(() => {
     onended: (() => void) | null = null;
     started = 0;
     disconnected = false;
+    /** Момент досрочной остановки из stop(when): null — источник не останавливали. */
+    stopAt: number | null = null;
     connect() {}
     disconnect() {
       this.disconnected = true;
     }
     start() {
       this.started++;
+    }
+    stop(when?: number) {
+      this.stopAt = when ?? 0;
     }
   }
   class FakeCtx {
@@ -97,10 +102,21 @@ const h = vi.hoisted(() => {
     resumeCalls = 0;
     resumeSettled = 0;
     sources: FakeSource[] = [];
-    resumeBehavior: 'resolve' | 'reject' = 'resolve';
+    resumeBehavior: 'resolve' | 'reject' | 'pending' = 'resolve';
+    resumePending: (() => void) | null = null;
+    gains: { gain: { value: number; calls: string[] } }[] = [];
     resume(): Promise<void> {
       this.resumeCalls++;
       if (this.resumeBehavior === 'reject') return Promise.reject(new Error('not allowed'));
+      if (this.resumeBehavior === 'pending') {
+        return new Promise<void>((resolve) => {
+          this.resumePending = () => {
+            this.resumeSettled++;
+            this.state = 'running';
+            resolve();
+          };
+        });
+      }
       return Promise.resolve().then(() => {
         this.resumeSettled++;
         this.state = 'running';
@@ -116,17 +132,33 @@ const h = vi.hoisted(() => {
       return s;
     }
     createGain() {
-      return {
-        gain: { setValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} },
-        connect: () => {},
-        disconnect: () => {},
+      const gain = {
+        value: 0,
+        calls: [] as string[],
+        setValueAtTime(v: number, t: number) {
+          gain.value = v;
+          gain.calls.push(`set:${v}:${t}`);
+        },
+        linearRampToValueAtTime(v: number, t: number) {
+          gain.calls.push(`lin:${v}:${t}`);
+        },
+        exponentialRampToValueAtTime(v: number, t: number) {
+          gain.calls.push(`exp:${v}:${t}`);
+        },
+        cancelScheduledValues(t: number) {
+          gain.calls.push(`cancel:${t}`);
+        },
       };
+      const node = { gain, connect: () => {}, disconnect: () => {} };
+      this.gains.push(node);
+      return node;
     }
   }
   return {
     ctx: new FakeCtx(),
     releases: 0,
     suppress: vi.fn(),
+    suppressCut: vi.fn(),
     FakeCtx,
   };
 });
@@ -141,24 +173,26 @@ vi.mock('../src/audio/context', () => ({
   }),
 }));
 vi.mock('../src/audio/audioEngine', () => ({
-  sharedAudioEngine: { suppressFor: h.suppress },
+  sharedAudioEngine: { suppressFor: h.suppress, suppressCut: h.suppressCut },
 }));
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe('playGuitarString и приостановленный контекст (#123)', () => {
-  const setup = (state: string) => {
+  const setup = (state: string, behavior: 'resolve' | 'reject' | 'pending' = 'resolve') => {
     h.ctx = new h.FakeCtx();
     h.ctx.state = state;
+    h.ctx.resumeBehavior = behavior;
     h.releases = 0;
     h.suppress.mockClear();
+    h.suppressCut.mockClear();
   };
 
   it('на работающем контексте нота стартует сразу и глушит микрофон', async () => {
     setup('running');
     const { playGuitarString } = await import('../src/audio/synth');
-    const ms = playGuitarString(110, 0.5, 0.6, 200);
-    expect(ms).toBe(700);
+    const { suppressMs } = playGuitarString(110, 0.5, 0.6, 200);
+    expect(suppressMs).toBe(700);
     expect(h.ctx.sources[0].started).toBe(1);
     expect(h.suppress).toHaveBeenCalledWith(700);
   });
@@ -178,12 +212,11 @@ describe('playGuitarString и приостановленный контекст 
   });
 
   it('отказ resume(): нота отменена, микрофон не заглушён, ноль возвращён', async () => {
-    setup('suspended');
-    h.ctx.resumeBehavior = 'reject';
+    setup('suspended', 'reject');
     const { playGuitarString } = await import('../src/audio/synth');
-    const ms = playGuitarString(110, 0.5, 0.6, 200);
+    const { suppressMs } = playGuitarString(110, 0.5, 0.6, 200);
     await flush();
-    expect(ms).toBe(0);
+    expect(suppressMs).toBe(0);
     expect(h.ctx.sources[0].started).toBe(0);
     expect(h.ctx.sources[0].disconnected).toBe(true);
     expect(h.suppress).not.toHaveBeenCalled();
@@ -202,5 +235,72 @@ describe('playGuitarString и приостановленный контекст 
     expect(h.suppress).toHaveBeenCalledTimes(1);
     // отказавшие/отменённые ноты освобождают свои путёвки контекста
     expect(h.releases).toBe(2);
+  });
+});
+
+//——— playGuitarString: досрочная остановка звучащей ноты (#86)———
+
+describe('playGuitarString: остановка ноты (#86)', () => {
+  const setup = (state: string, behavior: 'resolve' | 'reject' | 'pending' = 'resolve') => {
+    h.ctx = new h.FakeCtx();
+    h.ctx.state = state;
+    h.ctx.resumeBehavior = behavior;
+    h.releases = 0;
+    h.suppress.mockClear();
+    h.suppressCut.mockClear();
+  };
+
+  it('stop() гасит звучащую ноту и укорачивает подавление микрофона', async () => {
+    setup('running');
+    const { playGuitarString } = await import('../src/audio/synth');
+    const { suppressMs, stop } = playGuitarString(110, 2.2, 0.6, 200);
+    expect(suppressMs).toBe(2400);
+    const src = h.ctx.sources[0];
+
+    stop();
+    // Короткое затухание вместо щелчка: отмена огибающей, удержание уровня,
+    // линейный спуск к нулю и остановка источника сразу за ним.
+    expect(src.stopAt).not.toBeNull();
+    expect(src.stopAt!).toBeCloseTo(0.05, 10);
+    expect(h.ctx.gains[0].gain.calls).toEqual(['set:0.6:0', 'exp:0.001:2.2', 'cancel:0', 'set:0.6:0', 'lin:0.0001:0.05']);
+    expect(h.suppressCut).toHaveBeenCalledWith(250);
+    // Путёвка контекста освобождается только когда затухание доиграно.
+    expect(h.releases).toBe(0);
+    src.onended?.();
+    expect(h.releases).toBe(1);
+
+    // Повторный stop() не останавливает источник заново и не режет подавление.
+    stop();
+    expect(src.stopAt!).toBeCloseTo(0.05, 10);
+    expect(h.suppressCut).toHaveBeenCalledTimes(1);
+    expect(h.releases).toBe(1);
+  });
+
+  it('естественно доигранную ноту stop() не трогает', async () => {
+    setup('running');
+    const { playGuitarString } = await import('../src/audio/synth');
+    const { stop } = playGuitarString(110, 2.2);
+    h.ctx.sources[0].onended?.();
+    stop();
+    expect(h.ctx.sources[0].stopAt).toBeNull();
+    expect(h.suppressCut).not.toHaveBeenCalled();
+    expect(h.releases).toBe(1);
+  });
+
+  it('stop() отменяет ноту, ожидающую resume: без старта и без подавления', async () => {
+    setup('suspended', 'pending');
+    const { playGuitarString } = await import('../src/audio/synth');
+    const { suppressMs, stop } = playGuitarString(110, 0.5);
+    expect(suppressMs).toBe(0);
+
+    stop();
+    h.ctx.resumePending!();
+    await flush();
+    const src = h.ctx.sources[0];
+    expect(src.started).toBe(0);
+    expect(src.disconnected).toBe(true);
+    expect(h.releases).toBe(1);
+    expect(h.suppress).not.toHaveBeenCalled();
+    expect(h.suppressCut).not.toHaveBeenCalled();
   });
 });

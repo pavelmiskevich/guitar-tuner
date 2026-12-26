@@ -559,6 +559,38 @@ describe('AudioEngine: собственный звук', () => {
     expect(engine.isSuppressed()).toBe(true);
     engine.stop();
   });
+
+  it('suppressCut укорачивает подавление оборванной ноты (#86)', async () => {
+    const engine = new AudioEngine();
+    await engine.start();
+    const now = vi.spyOn(performance, 'now').mockReturnValue(10_000);
+
+    engine.suppressFor(60_000); // нота на 2,2 с + хвост
+    engine.suppressCut(250); // нота оборвана досрочно — держать анализ выключенным незачем
+    expect(engine.isSuppressed()).toBe(true);
+
+    now.mockReturnValue(10_400);
+    expect(engine.isSuppressed()).toBe(false);
+    now.mockRestore();
+    engine.stop();
+  });
+
+  it('suppressCut не глушит микрофон сам по себе и не продлевает подавление (#86)', async () => {
+    const engine = new AudioEngine();
+    await engine.start();
+    const now = vi.spyOn(performance, 'now').mockReturnValue(10_000);
+
+    engine.suppressCut(60_000);
+    expect(engine.isSuppressed()).toBe(false);
+
+    engine.suppressFor(1_000);
+    engine.suppressCut(Number.NaN);
+    engine.suppressCut(60_000);
+    now.mockReturnValue(11_200);
+    expect(engine.isSuppressed()).toBe(false);
+    now.mockRestore();
+    engine.stop();
+  });
 });
 
 describe('AudioEngine: цикл анализа (#125)', () => {
