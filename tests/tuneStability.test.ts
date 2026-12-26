@@ -169,12 +169,49 @@ describe('TunerPitchFilter (#116)', () => {
     expect(filter.push(196, 200, true)).toBeNull();
     expect(filter.push(196, 290, true)).toBeNull();
 
-    // Разрыв 120 мс (> AUTO_CONFIRM_MS, но < MAX_FRAME_GAP_MS) перезапускает окно подтверждения.
+    // Два кадра с разницей 140 мс (< AUTO_CONFIRM_MAX_GAP_MS, но < минимума кадров) — тоже не подтверждён.
+    const filterTwoSlow = new TunerPitchFilter();
+    for (let i = 0; i < 4; i++) filterTwoSlow.push(110, i * FRAME, true);
+    expect(filterTwoSlow.push(196, 200, true)).toBeNull();
+    expect(filterTwoSlow.push(196, 340, true)).toBeNull();
+
+    // Разрыв 180 мс (> AUTO_CONFIRM_MAX_GAP_MS, но < MAX_FRAME_GAP_MS) перезапускает окно подтверждения.
     const filterGap = new TunerPitchFilter();
     for (let i = 0; i < 4; i++) filterGap.push(110, i * FRAME, true);
     expect(filterGap.push(196, 200, true)).toBeNull();
-    expect(filterGap.push(196, 320, true)).toBeNull();
-    expect(filterGap.push(196, 320 + FRAME, true)).toBeNull();
+    expect(filterGap.push(196, 380, true)).toBeNull();
+    expect(filterGap.push(196, 380 + FRAME, true)).toBeNull();
+    expect(filterGap.push(196, 380 + 2 * FRAME, true)).toBeNull();
+  });
+
+  it('при редких кадрах (шаг 100 мс) распознаёт устойчивую струну и доводит её до «В строе»', () => {
+    const SLOW_FRAME = 100;
+    const filter = new TunerPitchFilter();
+    const hold = new InTuneHold();
+
+    // Первичное распознавание A2: два кадра ждут минимума, третий подтверждает.
+    expect(filter.push(110, 0, true)).toBeNull();
+    expect(filter.push(110, SLOW_FRAME, true)).toBeNull();
+    expect(filter.push(110, SLOW_FRAME * 2, true)).toBeCloseTo(110, 2);
+
+    // В связке с InTuneHold устойчивый сигнал с шагом 100 мс доходит до «В строе».
+    let stable = false;
+    let fired = 0;
+    hold.update(1, true, SLOW_FRAME * 2);
+    for (let t = SLOW_FRAME * 3; t <= 600; t += SLOW_FRAME) {
+      const freq = filter.push(110, t, true);
+      expect(freq).not.toBeNull();
+      const state = hold.update(1, Math.abs(freq! - 110) < 0.3, t);
+      if (state.justBecameStable) fired++;
+      stable = state.stable;
+    }
+    expect(fired).toBe(1);
+    expect(stable).toBe(true);
+
+    // Переход на G3 (196 Гц) с тем же шагом 100 мс тоже подтверждается на третьем кадре.
+    expect(filter.push(196, 700, true)).toBeNull();
+    expect(filter.push(196, 800, true)).toBeNull();
+    expect(filter.push(196, 900, true)).toBeCloseTo(196, 2);
   });
 
   it('заниженный первый кадр атаки не отравляет медиану при подтверждении в авторежиме', () => {

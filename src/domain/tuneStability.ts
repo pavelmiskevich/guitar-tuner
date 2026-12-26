@@ -30,6 +30,14 @@ const AUTO_CONFIRM_MS = 90;
 /** Минимум согласованных кадров для подтверждения новой струны в авторежиме. */
 const AUTO_CONFIRM_MIN_FRAMES = 3;
 
+/**
+ * Максимальный интервал между соседними кадрами внутри окна подтверждения новой струны.
+ * Позволяет распознавать устойчивый тон при редких кадрах (~100 мс на слабых устройствах
+ * или при пропусках), но остаётся меньше порога полной паузы (MAX_FRAME_GAP_MS), чтобы
+ * разрозненные призвуки с большим разрывом перезапускали подтверждение.
+ */
+const AUTO_CONFIRM_MAX_GAP_MS = 150;
+
 /** Минимальный сдвиг медианы от сглаженного значения, при котором ускоряется выход из завышенной атаки. */
 const SETTLE_JUMP_CENTS = 5;
 
@@ -126,7 +134,7 @@ export class TunerPitchFilter {
       const restart =
         first === undefined ||
         centsDiff(frequency, first.f) > ATTACK_AGREE_CENTS ||
-        (confirmChange && now - prev.t > AUTO_CONFIRM_MS);
+        (confirmChange && now - prev.t > AUTO_CONFIRM_MAX_GAP_MS);
       if (restart) {
         this.pending = [{ t: now, f: frequency }];
         this.pendingSince = now;

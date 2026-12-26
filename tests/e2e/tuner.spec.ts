@@ -277,16 +277,140 @@ test.describe('тюнер', () => {
     await expect(target).toHaveText('196.0 Гц', { timeout: 8_000 });
     await page.evaluate(() => window.__fakeMic.setFrequency(246.942));
     await expect(target).toHaveText('246.9 Гц', { timeout: 8_000 });
+    await expect(action).toContainText('В СТРОЕ ✓', { timeout: 8_000 });
 
-    // Выключение и повторное включение микрофона сбрасывают фильтр и удержание.
+    // Выключение и быстрое повторное включение микрофона на той же струне B3
+    // (пауза меньше MAX_FRAME_GAP_MS = 250 мс) сбрасывают фильтр и удержание,
+    // поэтому «В СТРОЕ ✓» не появляется преждевременно без нового удержания.
+    const stoppedAction = await page.evaluate(async () => {
+      const stopBtn = document.querySelector<HTMLButtonElement>('button[title="Остановить микрофон"]');
+      if (!stopBtn) throw new Error('Не найдена кнопка остановки микрофона');
+      stopBtn.click();
+
+      for (let i = 0; i < 10 && !document.querySelector('[data-testid="mic-toggle"]'); i++) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+      const actionEl = document.querySelector('[data-testid="tuner-action"]');
+      const startBtn = document.querySelector<HTMLButtonElement>('[data-testid="mic-toggle"]');
+      if (!actionEl || !startBtn) throw new Error('Не найдены элементы после остановки микрофона');
+      const stoppedText = actionEl.textContent?.trim() ?? '';
+
+      const restartedAt = performance.now();
+      const log: { text: string; elapsed: number }[] = [];
+      const observer = new MutationObserver(() => {
+        const text = actionEl.textContent?.trim() ?? '';
+        if (log.length === 0 || log[log.length - 1].text !== text) {
+          log.push({ text, elapsed: performance.now() - restartedAt });
+        }
+      });
+      observer.observe(actionEl, { childList: true, characterData: true, subtree: true });
+
+      const w = window as unknown as {
+        __actionLog?: { text: string; elapsed: number }[];
+        __actionObserver?: MutationObserver;
+      };
+      w.__actionLog = log;
+      w.__actionObserver = observer;
+
+      startBtn.click();
+      return stoppedText;
+    });
+
+    expect(stoppedAction).toContain('Сыграйте струну');
+    await expect(page.getByTestId('mic-status')).toBeVisible();
+    await expect(target).toHaveText('246.9 Гц', { timeout: 8_000 });
+    await expect(action).toContainText('В СТРОЕ ✓', { timeout: 8_000 });
+
+    const actionLog = await page.evaluate(() => {
+      const w = window as unknown as {
+        __actionObserver?: MutationObserver;
+        __actionLog?: { text: string; elapsed: number }[];
+      };
+      w.__actionObserver?.disconnect();
+      return w.__actionLog ?? [];
+    });
+
+    const firstInTuneIndex = actionLog.findIndex((e) => e.text === 'В СТРОЕ');
+    const firstStableIndex = actionLog.findIndex((e) => e.text === 'В СТРОЕ ✓');
+    expect(
+      firstInTuneIndex,
+      `Ожидался промежуточный «В СТРОЕ» без галочки; лог: ${JSON.stringify(actionLog)}`
+    ).toBeGreaterThanOrEqual(0);
+    expect(
+      firstStableIndex,
+      `Ожидался итоговый «В СТРОЕ ✓»; лог: ${JSON.stringify(actionLog)}`
+    ).toBeGreaterThan(firstInTuneIndex);
+    const firstInTune = actionLog[firstInTuneIndex];
+    const firstStable = actionLog[firstStableIndex];
+    expect(
+      firstStable.elapsed,
+      `Преждевременный «В СТРОЕ ✓»; лог: ${JSON.stringify(actionLog)}`
+    ).toBeGreaterThanOrEqual(250);
+    expect(
+      firstStable.elapsed - firstInTune.elapsed,
+      `Удержание должно набираться заново; лог: ${JSON.stringify(actionLog)}`
+    ).toBeGreaterThanOrEqual(200);
+
+    // Check B: beforePause не сбрасывается по времени, а только через smootherRef.current.reset().
+    // После выключения и прогрева нового AnalyserNode на тишине короткий 70 мс импульс
+    // прежней B3 (2 кадра при шаге ~33 мс, размах < AUTO_CONFIRM_MS = 90 мс) не должен
+    // проскочить как знакомая струна перед E2.
     await page.getByTitle('Остановить микрофон').click();
     await expect(page.getByTestId('mic-toggle')).toContainText('Включить микрофон');
-    await startMic(page);
-    await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('E2'));
-    await expect(target).toHaveText('82.4 Гц', { timeout: 8_000 });
-    await expect(action).toContainText('В СТРОЕ', { timeout: 8_000 });
+    await expect(page.getByTestId('tuner-measured')).toHaveText('—');
 
-    await page.evaluate(() => (window as unknown as { __targetObserver?: MutationObserver }).__targetObserver?.disconnect());
+    await page.evaluate(() => window.__fakeMic.silence());
+    await startMic(page);
+    await page.waitForTimeout(400);
+    await expect(page.getByTestId('tuner-measured')).toHaveText('—');
+    await expect(action).toContainText('Сыграйте струну');
+
+    await page.evaluate((e2) => {
+      const el = document.querySelector('[data-testid="tuner-measured"]');
+      if (!el) throw new Error('Не найден [data-testid="tuner-measured"]');
+      const log: string[] = [];
+      const observer = new MutationObserver(() => {
+        const text = el.textContent?.trim() ?? '';
+        if (text && text !== '—') log.push(text);
+      });
+      observer.observe(el, { childList: true, characterData: true, subtree: true });
+      const w = window as unknown as {
+        __measuredLog?: string[];
+        __measuredObserver?: MutationObserver;
+      };
+      w.__measuredLog = log;
+      w.__measuredObserver = observer;
+
+      window.__fakeMic.setFrequency(246.942);
+      window.setTimeout(() => window.__fakeMic.setFrequency(e2), 70);
+    }, noteFrequency('E2'));
+
+    await expect(target).toHaveText('82.4 Гц', { timeout: 8_000 });
+    await expect(action).toContainText('В СТРОЕ ✓', { timeout: 8_000 });
+
+    const measuredLog = await page.evaluate(() => {
+      const w = window as unknown as {
+        __targetObserver?: MutationObserver;
+        __actionObserver?: MutationObserver;
+        __measuredObserver?: MutationObserver;
+        __measuredLog?: string[];
+      };
+      w.__targetObserver?.disconnect();
+      w.__actionObserver?.disconnect();
+      w.__measuredObserver?.disconnect();
+      return w.__measuredLog ?? [];
+    });
+
+    const leakedB3 = measuredLog.filter((text) => {
+      const hz = Number.parseFloat(text);
+      return Number.isFinite(hz) && Math.abs(hz - 246.942) < 5;
+    });
+    expect(
+      leakedB3,
+      `После выключения микрофона beforePause должен сбрасываться и не пропускать 70 мс призвук B3; лог измерений: ${JSON.stringify(measuredLog)}`
+    ).toEqual([]);
   });
 
   test('выбор струны выключает автоопределение и не даёт 6-й перескочить на 1-ю (#116)', async ({ page }) => {
