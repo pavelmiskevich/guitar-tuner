@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import type { Tuning, StringSpec } from '../../domain/tunings';
 import { openStringRange } from '../../domain/tunings';
 import {
@@ -322,10 +322,11 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
   const timeouts = useTimeouts();
 
   // Микрофон выключили — здесь, с другого экрана или из шапки — или поток
-  // оборвался: последние показания больше не относятся к звуку, гасим их.
-  const [wasListening, setWasListening] = useState(isListening);
-  if (wasListening !== isListening) {
-    setWasListening(isListening);
+  // оборвался: последние показания больше не относятся к звуку, гасим их
+  // синхронно до перерисовки. Сброс в эффекте, а не во время рендера, встаёт
+  // в очередь строго после последних кадров audioEngine и не даёт
+  // незакоммиченному кадру вернуть старый статус при быстром перезапуске.
+  useLayoutEffect(() => {
     if (!isListening) {
       setIsSoundActive(false);
       setIsStableTuned(false);
@@ -334,11 +335,6 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       setMeasuredFreq(0);
       setInputLevelDb(-100);
       setIsClipping(false);
-    }
-  }
-
-  useEffect(() => {
-    if (!isListening) {
       shownLevelDbRef.current = -100;
       activeTrackRef.current = null;
       lastFreqRef.current = 0;
@@ -350,6 +346,10 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       if (stableTimerRef.current) {
         clearTimeout(stableTimerRef.current);
         stableTimerRef.current = null;
+      }
+      if (soundDecayTimerRef.current) {
+        clearTimeout(soundDecayTimerRef.current);
+        soundDecayTimerRef.current = null;
       }
     }
   }, [isListening]);

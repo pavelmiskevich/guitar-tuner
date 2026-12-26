@@ -145,7 +145,7 @@ describe('InTuneHold', () => {
 describe('TunerPitchFilter (#116)', () => {
   it.each([
     ['A2', 110, 196], ['D3', 146.832, 196], ['D3', 146.832, 246.942],
-  ] as const)('при атаке %s не показывает краткий призвук %s → %s Гц в авторежиме', (_, root, spur) => {
+  ] as const)('при атаке %s (%s Гц) отсекает краткий призвук %s Гц в авторежиме', (_, root, spur) => {
     const filter = new TunerPitchFilter();
     // Первые 3 кадра могут принадлежать резонансу соседней струны.
     for (let i = 0; i < 3; i++) expect(filter.push(spur, i * FRAME, true)).toBeNull();
@@ -153,12 +153,90 @@ describe('TunerPitchFilter (#116)', () => {
     for (let i = 3; i < 7; i++) out = filter.push(root, i * FRAME, true);
     expect(out).toBeCloseTo(root, 2);
 
-    // При повторном щипке призвук не должен менять выбранную струну.
+    // В процессе звучания краткий призвук не должен менять выбранную струну.
     for (let i = 7; i < 10; i++) expect(filter.push(spur, i * FRAME, true)).toBeNull();
     expect(filter.push(root, 10 * FRAME, true)).toBeCloseTo(root, 2);
     // Реальный переход на ту же соседнюю струну подтверждается за 100 мс.
     for (let i = 11; i < 15; i++) out = filter.push(spur, i * FRAME, true);
     expect(out).toBeCloseTo(spur, 2);
+  });
+
+  it('два разрозненных кадра призвука (90–200 мс) не подтверждают смену струны', () => {
+    const filter = new TunerPitchFilter();
+    for (let i = 0; i < 4; i++) filter.push(110, i * FRAME, true);
+
+    // Два кадра с разницей ровно 90 мс (< минимума из трёх кадров) — переход не подтверждён.
+    expect(filter.push(196, 200, true)).toBeNull();
+    expect(filter.push(196, 290, true)).toBeNull();
+
+    // Два кадра с разницей 140 мс (< AUTO_CONFIRM_MAX_GAP_MS, но < минимума кадров) — тоже не подтверждён.
+    const filterTwoSlow = new TunerPitchFilter();
+    for (let i = 0; i < 4; i++) filterTwoSlow.push(110, i * FRAME, true);
+    expect(filterTwoSlow.push(196, 200, true)).toBeNull();
+    expect(filterTwoSlow.push(196, 340, true)).toBeNull();
+
+    // Разрыв 180 мс (> AUTO_CONFIRM_MAX_GAP_MS, но < MAX_FRAME_GAP_MS) перезапускает окно подтверждения.
+    const filterGap = new TunerPitchFilter();
+    for (let i = 0; i < 4; i++) filterGap.push(110, i * FRAME, true);
+    expect(filterGap.push(196, 200, true)).toBeNull();
+    expect(filterGap.push(196, 380, true)).toBeNull();
+    expect(filterGap.push(196, 380 + FRAME, true)).toBeNull();
+    expect(filterGap.push(196, 380 + 2 * FRAME, true)).toBeNull();
+  });
+
+  it('при редких кадрах (шаг 100 мс) распознаёт устойчивую струну и доводит её до «В строе»', () => {
+    const SLOW_FRAME = 100;
+    const filter = new TunerPitchFilter();
+    const hold = new InTuneHold();
+
+    // Первичное распознавание A2: два кадра ждут минимума, третий подтверждает.
+    expect(filter.push(110, 0, true)).toBeNull();
+    expect(filter.push(110, SLOW_FRAME, true)).toBeNull();
+    expect(filter.push(110, SLOW_FRAME * 2, true)).toBeCloseTo(110, 2);
+
+    // В связке с InTuneHold устойчивый сигнал с шагом 100 мс доходит до «В строе».
+    let stable = false;
+    let fired = 0;
+    hold.update(1, true, SLOW_FRAME * 2);
+    for (let t = SLOW_FRAME * 3; t <= 600; t += SLOW_FRAME) {
+      const freq = filter.push(110, t, true);
+      expect(freq).not.toBeNull();
+      const state = hold.update(1, Math.abs(freq! - 110) < 0.3, t);
+      if (state.justBecameStable) fired++;
+      stable = state.stable;
+    }
+    expect(fired).toBe(1);
+    expect(stable).toBe(true);
+
+    // Переход на G3 (196 Гц) с тем же шагом 100 мс тоже подтверждается на третьем кадре.
+    expect(filter.push(196, 700, true)).toBeNull();
+    expect(filter.push(196, 800, true)).toBeNull();
+    expect(filter.push(196, 900, true)).toBeCloseTo(196, 2);
+  });
+
+  it('заниженный первый кадр атаки не отравляет медиану при подтверждении в авторежиме', () => {
+    const filter = new TunerPitchFilter();
+    expect(filter.push(107, 0, true)).toBeNull();
+    expect(filter.push(110, FRAME, true)).toBeNull();
+    expect(filter.push(110, FRAME * 2, true)).toBeNull();
+    expect(filter.push(110, FRAME * 3, true)).toBeCloseTo(110, 2);
+  });
+
+  it('одиночный шумный кадр между двумя паузами не стирает ориентир beforePause', () => {
+    const filter = new TunerPitchFilter();
+    for (let i = 0; i < 4; i++) filter.push(110.8, i * FRAME, true);
+    // Пауза 400 мс, одиночный шум, снова пауза 400 мс.
+    expect(filter.push(240, 500, true)).toBeNull();
+    expect(filter.push(110, 900, true)).toBeNull();
+    expect(filter.push(110, 900 + FRAME, true)).toBeCloseTo(110, 2);
+  });
+
+  it('призвук сразу после паузы перед повторным щипком знакомой A2 не мешает быстрому возврату', () => {
+    const filter = new TunerPitchFilter();
+    for (let i = 0; i < 4; i++) filter.push(110, i * FRAME, true);
+    for (let i = 0; i < 3; i++) expect(filter.push(196, 1500 + i * FRAME, true)).toBeNull();
+    expect(filter.push(110, 1500 + 3 * FRAME, true)).toBeNull();
+    expect(filter.push(110, 1500 + 4 * FRAME, true)).toBeCloseTo(110, 2);
   });
 
   it('короткий всплеск G3 не перезапускает удержание A2 и сам не засчитывается', () => {
