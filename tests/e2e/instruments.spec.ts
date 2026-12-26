@@ -111,6 +111,19 @@ test.describe('аккорды для разных инструментов', () 
     await expect(page.getByTestId('cc-tune-11')).toBeVisible();
   });
 
+  test('перебор различает расстроенную E3 и настроенную E2 в одном хоре (#27)', async ({ page }) => {
+    await openChordCheck(page, '12-string-std');
+    await page.getByTestId('cc-mic-toggle').click();
+    const pair = [noteFrequency('E2'), noteFrequency('E3') * 2 ** (-20 / 1200)];
+    await page.evaluate(freqs => window.__fakeMic.setChord(freqs), pair);
+    await expect(page.getByTestId('cc-status-11')).toContainText('Низко');
+    await expect(page.getByTestId('cc-status-12')).toContainText('В строе');
+    await expect(page.getByTestId('cc-tune-11')).toBeVisible();
+    await page.getByTestId('cc-reset').click();
+    await page.evaluate(() => window.__fakeMic.silence());
+    await expect(page.getByTestId('cc-status-11')).toContainText('Ожидание');
+  });
+
   test('на 12-струнной аккорд собирается без вторых струн октавных пар (#27, #29)', async ({ page }) => {
     await openChordCheck(page, '12-string-std');
     await page.getByTestId('cc-mic-toggle').click();
