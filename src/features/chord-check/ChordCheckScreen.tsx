@@ -8,6 +8,7 @@ import { OctavePairCapture } from '../../audio/octavePair';
 import type { PitchEstimate } from '../../audio/dsp';
 import type { StringTuningStatus } from '../../audio/chordAnalyzer';
 import {
+  applyChordTolerance,
   initChordStatuses,
   evaluateArpeggioNote,
   analyzeChordStrum,
@@ -65,20 +66,20 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
   const [strumPhase, setStrumPhase] = useState<'idle' | 'waiting' | 'recording' | 'timeout'>('idle');
   const [captureProgress, setCaptureProgress] = useState(0);
   const isCapturingStrum = strumPhase === 'waiting' || strumPhase === 'recording';
-  const [stringStatuses, setStringStatuses] = useState<StringTuningStatus[]>(() =>
+  const [analysisStatuses, setAnalysisStatuses] = useState<StringTuningStatus[]>(() =>
     initChordStatuses(selectedVoicing, tuning, a4)
   );
   const [lastMatchedIndex, setLastMatchedIndex] = useState<number | null>(null);
   const partners = useMemo(() => octavePartners(selectedVoicing, tuning), [selectedVoicing, tuning]);
 
   // Актуальные статусы для подписки перебора: вызывать evaluateArpeggioNote
-  // внутри апдейтера setStringStatuses нельзя — setLastMatchedIndex в нём
+  // внутри апдейтера setAnalysisStatuses нельзя — setLastMatchedIndex в нём
   // становится побочным эффектом апдейтера, а React вправе вызвать апдейтер
   // дважды (#127).
-  const stringStatusesRef = useRef(stringStatuses);
+  const analysisStatusesRef = useRef(analysisStatuses);
   useEffect(() => {
-    stringStatusesRef.current = stringStatuses;
-  }, [stringStatuses]);
+    analysisStatusesRef.current = analysisStatuses;
+  }, [analysisStatuses]);
 
   /**
    * До этого момента оценки после сброса игнорируются (D-4).
@@ -119,7 +120,7 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
     statusesFor.a4 !== a4
   ) {
     setStatusesFor({ selectedVoicing, tuning, a4 });
-    setStringStatuses(initChordStatuses(selectedVoicing, tuning, a4));
+    setAnalysisStatuses(initChordStatuses(selectedVoicing, tuning, a4));
     setLastMatchedIndex(null);
     setStrumPhase('idle');
     setCaptureProgress(0);
@@ -142,17 +143,17 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
       if (steadyFrequency === null) return;
 
       const res = evaluateArpeggioNote(
-        steadyFrequency, selectedVoicing, tuning, stringStatusesRef.current, inTuneThreshold, a4
+        steadyFrequency, selectedVoicing, tuning, analysisStatusesRef.current, inTuneThreshold, a4
       );
       if (res.matchedIndex === null) return;
       const partner = partners.get(res.matchedIndex);
       // Апдейтер здесь не нужен: кадры приходят не чаще кадра, статусы
-      // всегда читаем из актуального ref (см. stringStatusesRef).
-      stringStatusesRef.current = partner === undefined ? res.updatedStatuses : pairs.refine(
+      // всегда читаем из актуального ref (см. analysisStatusesRef).
+      analysisStatusesRef.current = partner === undefined ? res.updatedStatuses : pairs.refine(
         res.updatedStatuses, res.matchedIndex, partner, tuning, inTuneThreshold, now, sharedAudioEngine
       );
       setLastMatchedIndex(res.matchedIndex);
-      setStringStatuses(stringStatusesRef.current);
+      setAnalysisStatuses(analysisStatusesRef.current);
     });
 
     return unsubscribe;
@@ -191,9 +192,11 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
         const captured = filled ? sharedAudioEngine.getRecentSamples() : null;
         if (captured) {
           finished = true;
-          setStringStatuses(
-            analyzeChordStrum(captured.samples, captured.sampleRate, selectedVoicing, tuning, inTuneThreshold, a4)
+          const result = analyzeChordStrum(
+            captured.samples, captured.sampleRate, selectedVoicing, tuning, inTuneThreshold, a4
           );
+          analysisStatusesRef.current = result;
+          setAnalysisStatuses(result);
           setStrumPhase('idle');
         } else if (fillDeadline === null) {
           fillDeadline = performance.now() + STRUM_FILL_WAIT_MS;
@@ -251,12 +254,18 @@ export const ChordCheckScreen: React.FC<ChordCheckScreenProps> = ({
     ignoreEstimatesUntilRef.current = performance.now() + RESET_SETTLE_MS;
     steadyGateRef.current.reset();
     pairsRef.current.reset();
-    setStringStatuses(initChordStatuses(selectedVoicing, tuning, a4));
+    const initial = initChordStatuses(selectedVoicing, tuning, a4);
+    analysisStatusesRef.current = initial;
+    setAnalysisStatuses(initial);
     setLastMatchedIndex(null);
     setCaptureProgress(0);
     setStrumPhase('idle');
   };
 
+  const stringStatuses = useMemo(
+    () => applyChordTolerance(analysisStatuses, inTuneThreshold),
+    [analysisStatuses, inTuneThreshold]
+  );
   const { complete: isChordComplete, unmeasured: unmeasuredCount } = chordProgress(stringStatuses);
   // Озвучка для скринридера (#11): итог аккорда, иначе — последняя услышанная
   // струна в переборе или разбор удара.

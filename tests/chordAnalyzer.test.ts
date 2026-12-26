@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { calculatePartials } from '../src/audio/chordAnalyzer';
+import { applyChordTolerance, calculatePartials, type StringTuningStatus } from '../src/audio/chordAnalyzer';
 
 describe('Polyphonic Chord Analyzer: Inharmonicity & Spectrum', () => {
   it('should calculate inharmonic partials: f_h = h * F0 * sqrt(1 + B * h^2)', () => {
@@ -16,4 +16,25 @@ describe('Polyphonic Chord Analyzer: Inharmonicity & Spectrum', () => {
     expect(partials[3]).toBeCloseTo(400.32, 2);
   });
 
+});
+
+describe('applyChordTolerance (#76)', () => {
+  it('меняет оценку только измеренных струн и сохраняет исходные данные', () => {
+    const base: StringTuningStatus = {
+      stringIndex: 0, targetMidi: 45, targetFreq: 110, measuredFreq: 0, cents: 0,
+      status: 'pending', confidence: 'none', usedPartials: 0
+    };
+    const initial: StringTuningStatus[] = [
+      { ...base, status: 'in-tune', measuredFreq: 110.45, cents: 7 },
+      { ...base, status: 'in-tune', measuredFreq: 109.55, cents: -7 },
+      { ...base, status: 'muted' },
+      base,
+      { ...base, status: 'unmeasured' }
+    ];
+    const strict = applyChordTolerance(initial, 3);
+    expect(strict.map(s => s.status)).toEqual(['high', 'low', 'muted', 'pending', 'unmeasured']);
+    expect(initial[0].status).toBe('in-tune');
+    expect(initial[1].status).toBe('in-tune');
+    expect(applyChordTolerance(strict, 7)).toEqual(initial);
+  });
 });
