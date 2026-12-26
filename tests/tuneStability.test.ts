@@ -143,6 +143,67 @@ describe('InTuneHold', () => {
 });
 
 describe('TunerPitchFilter (#116)', () => {
+  it.each([
+    ['A2', 110, 196], ['D3', 146.832, 196], ['D3', 146.832, 246.942],
+  ] as const)('при атаке %s не показывает краткий призвук %s → %s Гц в авторежиме', (_, root, spur) => {
+    const filter = new TunerPitchFilter();
+    // Первые 3 кадра могут принадлежать резонансу соседней струны.
+    for (let i = 0; i < 3; i++) expect(filter.push(spur, i * FRAME, true)).toBeNull();
+    let out = null;
+    for (let i = 3; i < 7; i++) out = filter.push(root, i * FRAME, true);
+    expect(out).toBeCloseTo(root, 2);
+
+    // При повторном щипке призвук не должен менять выбранную струну.
+    for (let i = 7; i < 10; i++) expect(filter.push(spur, i * FRAME, true)).toBeNull();
+    expect(filter.push(root, 10 * FRAME, true)).toBeCloseTo(root, 2);
+    // Реальный переход на ту же соседнюю струну подтверждается за 100 мс.
+    for (let i = 11; i < 15; i++) out = filter.push(spur, i * FRAME, true);
+    expect(out).toBeCloseTo(spur, 2);
+  });
+
+  it('короткий всплеск G3 не перезапускает удержание A2 и сам не засчитывается', () => {
+    const filter = new TunerPitchFilter();
+    const hold = new InTuneHold();
+    let confirmedAt = -1;
+    for (let i = 0; i < 18; i++) {
+      const now = i * FRAME;
+      const freq = filter.push(i >= 9 && i < 12 ? 196 : 110, now, true);
+      if (freq === null) continue;
+      if (hold.update(1, Math.abs(freq - 110) < 0.3, now).justBecameStable) confirmedAt = now;
+    }
+    expect(confirmedAt).toBe(12 * FRAME);
+  });
+
+  it('после завышенной атаки A2 показывает строй за три ровных кадра и сохраняет 250 мс удержания', () => {
+    const filter = new TunerPitchFilter();
+    const hold = new InTuneHold();
+    let inTuneAt = -1;
+    let checkedAt = -1;
+    for (let i = 0; i < 21; i++) {
+      const now = i * FRAME;
+      const freq = filter.push(i < 6 ? 111.25 : 110, now, true);
+      if (freq === null) continue;
+      const inTune = Math.abs(1200 * Math.log2(freq / 110)) <= 5;
+      if (inTune && inTuneAt < 0) inTuneAt = now;
+      if (hold.update(1, inTune, now).justBecameStable) checkedAt = now;
+    }
+    expect(inTuneAt).toBe(8 * FRAME);
+    expect(checkedAt - inTuneAt).toBeGreaterThanOrEqual(IN_TUNE_HOLD_MS);
+    expect(checkedAt - inTuneAt).toBeLessThan(IN_TUNE_HOLD_MS + FRAME);
+  });
+
+  it('повторный щипок A2 после паузы распознаёт по двум кадрам без подмешивания прошлой частоты', () => {
+    const filter = new TunerPitchFilter();
+    for (let i = 0; i < 6; i++) filter.push(110.8, i * FRAME, true);
+    expect(filter.push(110, 1500, true)).toBeNull();
+    expect(filter.push(110, 1500 + FRAME, true)).toBeCloseTo(110, 2);
+
+    // После явного сброса (например, при смене строя) старая нота неизвестна.
+    filter.reset();
+    expect(filter.push(110, 2000, true)).toBeNull();
+    expect(filter.push(110, 2000 + FRAME, true)).toBeNull();
+  });
+
   it('отсекает одиночный переходный всплеск атаки после паузы', () => {
     const f = new TunerPitchFilter();
     // Первый кадр — шумный щелчок медиатора на 240 Гц: наружу не выходит.
