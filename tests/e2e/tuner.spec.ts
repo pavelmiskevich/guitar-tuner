@@ -1,4 +1,5 @@
-﻿import { expect, grantClipboard, test } from './fixtures/test-base';
+import { PitchDetector } from '../../src/audio/dsp';
+import { expect, grantClipboard, test } from './fixtures/test-base';
 import { centsOff, noteFrequency } from './fixtures/notes';
 
 async function startMic(page: import('@playwright/test').Page) {
@@ -328,6 +329,84 @@ test.describe('тюнер', () => {
     await page.evaluate((f) => window.__fakeMic.setFrequency(f), freq);
     await expect(page.getByTestId('tuner-note')).toHaveText('G', { timeout: 8_000 });
     await expect(page.getByTestId('tuner-target')).toContainText('196.0 Гц');
+  });
+
+  async function checkFirstStringReference(page: import('@playwright/test').Page) {
+    const reference = page.getByTestId('tuner-note-button');
+    const target = page.getByTestId('tuner-target');
+    const firstString = page.getByTestId('string-chip-1');
+    await firstString.click();
+    await expect(firstString).toHaveAttribute('aria-pressed', 'true');
+    await expect(reference).toHaveAttribute('aria-label', 'E4 — прослушать эталон');
+    await expect(target).toHaveText('329.6 Гц');
+
+    // Берём фактический буфер повтора из центра после затухания атаки.
+    const { samples, sampleRate } = await reference.evaluate((button: HTMLElement) => {
+      const prototype = AudioBufferSourceNode.prototype;
+      const start = prototype.start;
+      const playback: { buffer: AudioBuffer | null } = { buffer: null };
+      prototype.start = function (this: AudioBufferSourceNode, ...args: Parameters<typeof start>) {
+        start.apply(this, args);
+        playback.buffer = this.buffer;
+      };
+      try {
+        button.click();
+      } finally {
+        prototype.start = start;
+      }
+
+      const buffer = playback.buffer;
+      if (!buffer) throw new Error('Центральная кнопка не запустила эталон');
+      const offset = Math.floor(buffer.sampleRate * 0.15);
+      return {
+        samples: Array.from(buffer.getChannelData(0).subarray(offset, offset + 4096)),
+        sampleRate: buffer.sampleRate
+      };
+    });
+
+    const detector = new PitchDetector(sampleRate, 4096);
+    const played = detector.detectPitch(new Float32Array(samples), { minFreq: 60, maxFreq: 500 });
+    expect(played.frequency).toBeCloseTo(noteFrequency('E4'), 0);
+  }
+
+  test('при включённом микрофоне выбор первой струны меняет эталон с E2 на E4 (#75)', async ({ page }) => {
+    await startMic(page);
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('E2'));
+    await expect(page.getByTestId('string-chip-6')).toHaveAttribute('data-state', 'done', { timeout: 8_000 });
+    await expect(page.getByTestId('tuner-target')).toHaveText('82.4 Гц');
+    await checkFirstStringReference(page);
+    await expect(page.getByTestId('mic-status')).toBeVisible();
+  });
+
+  test('после отключения микрофона эталон следует за выбранной струной (#75)', async ({ page }) => {
+    const reference = page.getByTestId('tuner-note-button');
+    const target = page.getByTestId('tuner-target');
+    const measured = page.getByTestId('tuner-measured');
+
+    await startMic(page);
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('E2'));
+    await expect(target).toHaveText('82.4 Гц', { timeout: 8_000 });
+    await expect(measured).toContainText('Гц');
+
+    // Гасим микрофон: цель и эталон держат последнюю услышанную струну (#116).
+    await page.getByTestId('mic-status').getByRole('button', { name: 'Выкл' }).click();
+    await expect(target).toHaveText('82.4 Гц');
+
+    // Ручной выбор без нового микрофонного кадра перетягивает цель и эталон на себя (#75).
+    await checkFirstStringReference(page);
+
+    // Возврат к автоопределению (флаг из #116): центр снова показывает
+    // последнюю услышанную струну, а без измерений цель — прочерк.
+    await page.getByTestId('auto-detect').check();
+    await expect(page.getByTestId('string-chip-1')).toHaveAttribute('aria-pressed', 'false');
+    await expect(reference).toHaveAttribute('aria-label', 'E2 — прослушать эталон');
+    await expect(target).toHaveText('—');
+
+    // Новый звук авторежим перехватывает как обычно.
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('G3'));
+    await startMic(page);
+    await expect(reference).toHaveAttribute('aria-label', 'G3 — прослушать эталон', { timeout: 8_000 });
+    await expect(target).toHaveText('196.0 Гц');
   });
 
   test('в режиме Мастера сам переходит на следующую струну', async ({ page }) => {
