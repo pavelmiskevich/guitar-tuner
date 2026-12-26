@@ -161,7 +161,7 @@ describe('TunerPitchFilter (#116)', () => {
     expect(out).toBeCloseTo(spur, 2);
   });
 
-  it('два разрозненных кадра призвука (90–200 мс) не подтверждают смену струны', () => {
+  it('два разрозненных кадра призвука (90 и 140 мс) не подтверждают смену струны', () => {
     const filter = new TunerPitchFilter();
     for (let i = 0; i < 4; i++) filter.push(110, i * FRAME, true);
 
@@ -169,20 +169,66 @@ describe('TunerPitchFilter (#116)', () => {
     expect(filter.push(196, 200, true)).toBeNull();
     expect(filter.push(196, 290, true)).toBeNull();
 
-    // Два кадра с разницей 140 мс (< AUTO_CONFIRM_MAX_GAP_MS, но < минимума кадров) — тоже не подтверждён.
+    // Два кадра с разницей 140 мс (реже штатных, но всё ещё два кадра) — тоже не подтверждён.
     const filterTwoSlow = new TunerPitchFilter();
     for (let i = 0; i < 4; i++) filterTwoSlow.push(110, i * FRAME, true);
     expect(filterTwoSlow.push(196, 200, true)).toBeNull();
     expect(filterTwoSlow.push(196, 340, true)).toBeNull();
-
-    // Разрыв 180 мс (> AUTO_CONFIRM_MAX_GAP_MS, но < MAX_FRAME_GAP_MS) перезапускает окно подтверждения.
-    const filterGap = new TunerPitchFilter();
-    for (let i = 0; i < 4; i++) filterGap.push(110, i * FRAME, true);
-    expect(filterGap.push(196, 200, true)).toBeNull();
-    expect(filterGap.push(196, 380, true)).toBeNull();
-    expect(filterGap.push(196, 380 + FRAME, true)).toBeNull();
-    expect(filterGap.push(196, 380 + 2 * FRAME, true)).toBeNull();
   });
+
+  it('кадры призвука через паузу больше MAX_FRAME_GAP_MS не складываются в одно окно (#171)', () => {
+    const filter = new TunerPitchFilter();
+    for (let i = 0; i < 4; i++) filter.push(110, i * FRAME, true);
+
+    // Одиночный кадр призвука G3 после устоявшейся A2.
+    expect(filter.push(196, 200, true)).toBeNull();
+
+    // Следующий кадр позже MAX_FRAME_GAP_MS — пауза, окно подтверждения начинается
+    // заново, и трёх новых кадров с окном 66 мс (< AUTO_CONFIRM_MS) ещё не хватает.
+    const afterPause = 200 + MAX_FRAME_GAP_MS + 1;
+    expect(filter.push(196, afterPause, true)).toBeNull();
+    expect(filter.push(196, afterPause + FRAME, true)).toBeNull();
+    expect(filter.push(196, afterPause + 2 * FRAME, true)).toBeNull();
+
+    // Реальный переход подтверждает только четвёртый кадр, вышедший за окно 90 мс.
+    expect(filter.push(196, afterPause + 3 * FRAME, true)).toBeCloseTo(196, 2);
+  });
+
+  it.each([167, 200])(
+    'устойчивый сигнал с редкими кадрами (%i мс) подтверждает струну и доводит до «В строе» (#171)',
+    (gap) => {
+      const filter = new TunerPitchFilter();
+      const hold = new InTuneHold();
+
+      // Редкие кадры нового щипка с регулярным шагом 167–200 мс (слабое устройство,
+      // пропуски кадров) — последовательность не должна перезапускаться бесконечно.
+      let t = 0;
+      expect(filter.push(110, t, true)).toBeNull();
+      t += gap;
+      expect(filter.push(110, t, true)).toBeNull();
+      t += gap;
+      expect(filter.push(110, t, true)).toBeCloseTo(110, 2);
+
+      // В связке с InTuneHold редкие кадры доходят до «В строе» без разрывов.
+      let fired = 0;
+      let stable = false;
+      hold.update(1, true, t);
+      for (t += gap; t <= 1200; t += gap) {
+        const freq = filter.push(110, t, true);
+        expect(freq).not.toBeNull();
+        const state = hold.update(1, Math.abs(freq! - 110) < 0.3, t);
+        if (state.justBecameStable) fired++;
+        stable = state.stable;
+      }
+      expect(fired).toBe(1);
+      expect(stable).toBe(true);
+
+      // Переход на другую струну с тем же редким шагом тоже подтверждается за три кадра.
+      expect(filter.push(196, t, true)).toBeNull();
+      expect(filter.push(196, t + gap, true)).toBeNull();
+      expect(filter.push(196, t + 2 * gap, true)).toBeCloseTo(196, 2);
+    }
+  );
 
   it('при редких кадрах (шаг 100 мс) распознаёт устойчивую струну и доводит её до «В строе»', () => {
     const SLOW_FRAME = 100;

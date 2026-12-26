@@ -30,14 +30,6 @@ const AUTO_CONFIRM_MS = 90;
 /** Минимум согласованных кадров для подтверждения новой струны в авторежиме. */
 const AUTO_CONFIRM_MIN_FRAMES = 3;
 
-/**
- * Максимальный интервал между соседними кадрами внутри окна подтверждения новой струны.
- * Позволяет распознавать устойчивый тон при редких кадрах (~100 мс на слабых устройствах
- * или при пропусках), но остаётся меньше порога полной паузы (MAX_FRAME_GAP_MS), чтобы
- * разрозненные призвуки с большим разрывом перезапускали подтверждение.
- */
-const AUTO_CONFIRM_MAX_GAP_MS = 150;
-
 /** Минимальный сдвиг медианы от сглаженного значения, при котором ускоряется выход из завышенной атаки. */
 const SETTLE_JUMP_CENTS = 5;
 
@@ -57,7 +49,10 @@ const SMOOTH_SNAP_CENTS = 80;
 /**
  * Пауза между оценками, после которой прежние данные считаются устаревшими.
  * Пара пропущенных кадров (провал чёткости на затухании) удержание не рвёт,
- * а новый щипок после тишины начинает отсчёт заново.
+ * а новый щипок после тишины начинает отсчёт заново. Этот же порог ограничивает
+ * окно подтверждения новой струны: редкие, но регулярные кадры (до 250 мс,
+ * слабое устройство или пропуски) подтверждают переход, а разрозненные призвуки
+ * через паузу — нет (#171).
  */
 export const MAX_FRAME_GAP_MS = 250;
 
@@ -130,11 +125,8 @@ export class TunerPitchFilter {
       centsDiff(frequency, reference) > SMOOTH_SNAP_CENTS);
     if (this.smoothed === null || confirmChange) {
       const first = this.pending[0];
-      const prev = this.pending[this.pending.length - 1];
       const restart =
-        first === undefined ||
-        centsDiff(frequency, first.f) > ATTACK_AGREE_CENTS ||
-        (confirmChange && now - prev.t > AUTO_CONFIRM_MAX_GAP_MS);
+        first === undefined || centsDiff(frequency, first.f) > ATTACK_AGREE_CENTS;
       if (restart) {
         this.pending = [{ t: now, f: frequency }];
         this.pendingSince = now;
