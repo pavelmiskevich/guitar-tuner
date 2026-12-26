@@ -74,13 +74,18 @@ function getStorage(): Storage | null {
   }
 }
 
-/** Строка из хранилища; null — если записи нет или хранилище недоступно. */
-export function readSetting(key: string): string | null {
+/** Для чтения перед записью важно различать отсутствие ключа (null) и сбой (undefined). */
+export function tryReadSetting(key: string): string | null | undefined {
   try {
-    return getStorage()?.getItem(key) ?? null;
+    return getStorage()?.getItem(key);
   } catch {
-    return null;
+    return undefined;
   }
+}
+
+/** Для отображения настроек в обоих случаях используем значение по умолчанию. */
+export function readSetting(key: string): string | null {
+  return tryReadSetting(key) ?? null;
 }
 
 /**
