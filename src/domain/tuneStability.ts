@@ -22,6 +22,9 @@ export const IN_TUNE_HYSTERESIS_CENTS = 2;
 /** Максимальный разброс между двумя первыми кадрами щипка, чтобы считать атаку устоявшейся. */
 const ATTACK_AGREE_CENTS = 80;
 
+/** В авторежиме краткий резонанс другой струны может длиться 2–3 кадра. */
+const AUTO_CONFIRM_MS = 90;
+
 /** Коэффициент плавного сглаживания частоты поверх медианы (меньше — спокойнее стрелка). */
 const SMOOTH_ALPHA = 0.45;
 
@@ -68,8 +71,8 @@ export class MedianSmoother {
  * Фильтр высоты тона для живого экрана тюнера (#116).
  *
  * Соединяет три ступени:
- * 1. Отсечка шумовой атаки: после паузы ждёт два согласованных кадра (в пределах
- *    ±80 центов), чтобы случайный щелчок медиатора не бросал стрелку от «высоко» к «низко».
+ * 1. Отсечка шумовой атаки: после паузы ждёт согласованных кадров. В авторежиме
+ *    проверяет также переход на другую частоту до попадания всплеска в медиану.
  * 2. Скользящая медиана на 5 кадров — гасит одиночные выбросы и дребезг.
  * 3. Мягкое экспоненциальное сглаживание в логарифмической шкале (центах) со
  *    сбросом при реальной смене струны (> 80 центов), чтобы стрелка шла плавно.
@@ -77,6 +80,8 @@ export class MedianSmoother {
 export class TunerPitchFilter {
   private readonly median: MedianSmoother;
   private pending: number | null = null;
+  private pendingSince = 0;
+  private beforePause: number | null = null;
   private smoothed: number | null = null;
   private lastAt = -Infinity;
 
@@ -85,29 +90,28 @@ export class TunerPitchFilter {
   }
 
   /** Возвращает сглаженную частоту или null, пока атака нового щипка ещё не устоялась. */
-  push(frequency: number, now: number): number | null {
-    const stale = now - this.lastAt > MAX_FRAME_GAP_MS;
+  push(frequency: number, now: number, autoDetect = false): number | null {
+    if (now - this.lastAt > MAX_FRAME_GAP_MS) {
+      // Сохраняем только ориентир для распознавания повторного щипка.
+      // В сглаживание нового звука прошлые измерения не попадают.
+      this.beforePause = this.smoothed;
+      this.smoothed = null;
+      this.pending = null;
+    }
     this.lastAt = now;
 
-    if (stale) {
+    const reference = this.smoothed ?? this.beforePause;
+    const confirmChange = autoDetect && (reference === null ||
+      Math.abs(1200 * Math.log2(frequency / reference)) > SMOOTH_SNAP_CENTS);
+    if (this.smoothed === null || confirmChange) {
+      if (this.pending === null || Math.abs(1200 * Math.log2(frequency / this.pending)) > ATTACK_AGREE_CENTS) {
+        this.pending = frequency;
+        this.pendingSince = now;
+        return null;
+      }
+      if (confirmChange && now - this.pendingSince < AUTO_CONFIRM_MS) return null;
+      // Подтвердили переход. Старая струна не должна влиять на новую медиану.
       this.median.reset();
-      this.smoothed = null;
-      this.pending = frequency;
-      return null;
-    }
-
-    if (this.smoothed === null) {
-      if (this.pending === null) {
-        this.pending = frequency;
-        return null;
-      }
-      const diffCents = Math.abs(1200 * Math.log2(frequency / this.pending));
-      if (diffCents > ATTACK_AGREE_CENTS) {
-        // Предыдущий кадр был переходным всплеском атаки — начинаем с текущего.
-        this.pending = frequency;
-        return null;
-      }
-      // Два соседних кадра совпали: разогреваем медиану обоими и выходим на плавный режим.
       this.median.push(this.pending, now - 1);
       const med = this.median.push(frequency, now);
       this.pending = null;
@@ -115,9 +119,13 @@ export class TunerPitchFilter {
       return med;
     }
 
+    this.pending = null;
     const med = this.median.push(frequency, now);
     const jumpCents = Math.abs(1200 * Math.log2(med / this.smoothed));
-    if (jumpCents > SMOOTH_SNAP_CENTS) {
+    // После завышенной атаки медиана уже пришла к новому тону и согласна
+    // с текущим кадром. Не тянем за ней ещё и старую частоту сглаживания.
+    const settled = jumpCents > 5 && Math.abs(1200 * Math.log2(frequency / med)) <= 2;
+    if (jumpCents > SMOOTH_SNAP_CENTS || settled) {
       this.smoothed = med;
     } else {
       // Интерполяция в логарифмической шкале (линейно по центам).
@@ -129,6 +137,7 @@ export class TunerPitchFilter {
   reset(): void {
     this.median.reset();
     this.pending = null;
+    this.beforePause = null;
     this.smoothed = null;
     this.lastAt = -Infinity;
   }

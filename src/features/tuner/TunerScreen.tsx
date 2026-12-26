@@ -242,10 +242,12 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
         return;
       }
 
-      // Фильтр атаки + медиана + плавное сглаживание: пока атака нового щипка не
-      // подтверждена двумя согласованными кадрами, не дёргаем стрелку и выбор струны.
-      const freq = smootherRef.current.push(estimate.frequency, now);
-      if (freq === null) return;
+      // Неподтверждённый призвук не меняет цель и не засчитывается в удержание.
+      const freq = smootherRef.current.push(estimate.frequency, now, curLockedIdx === null);
+      if (freq === null) {
+        scheduleSoundDecay();
+        return;
+      }
 
       // Устойчивый звук есть — отменяем затухание
       if (soundDecayTimerRef.current) {
@@ -340,6 +342,8 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       shownLevelDbRef.current = -100;
       activeTrackRef.current = null;
       lastFreqRef.current = 0;
+      smootherRef.current.reset();
+      holdRef.current.reset();
       // Струна засчитана, а мастер ещё не успел шагнуть: остановка или обрыв
       // потока отменяют отложенный автошаг — переключение при выключенном
       // микрофоне бессмысленно (#80).
