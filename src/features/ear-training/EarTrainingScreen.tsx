@@ -4,7 +4,7 @@ import type { NotationSystem } from '../../domain/notes';
 import { formatNoteName, midiToFrequency, frequencyToMidi, midiToPitch, calculateCents } from '../../domain/notes';
 import { sharedAudioEngine } from '../../audio/audioEngine';
 import type { PitchEstimate } from '../../audio/dsp';
-import { playGuitarString } from '../../audio/synth';
+import { playGuitarString, type PlayedNote } from '../../audio/synth';
 import { useMicrophone } from '../../audio/useMicrophone';
 import { MicErrorBanner } from '../../ui/MicBar';
 import {
@@ -65,6 +65,18 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
 
   const timeouts = useTimeouts();
 
+  // Источники звука текущего вопроса: снять неотстрелявшие таймеры мало —
+  // уже запущенную ноту нужно оборвать при замене вопроса, повторе и уходе
+  // с экрана, иначе она доспевает поверх нового звука (#86).
+  const activeNotesRef = useRef<PlayedNote[]>([]);
+  const playNote = useCallback((freq: number, durationSec: number) => {
+    activeNotesRef.current.push(playGuitarString(freq, durationSec));
+  }, []);
+  const stopActiveNotes = useCallback(() => {
+    activeNotesRef.current.forEach((note) => note.stop());
+    activeNotesRef.current = [];
+  }, []);
+
   // Следующий ответ принимаем только после нового щипка: иначе непрерывно
   // звучащая струна отвечала бы снова сразу после автоперехода к следующему вопросу.
   const awaitingPluckRef = useRef(false);
@@ -73,28 +85,43 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
 
   // Воспроизведение звука текущего вопроса
   const playCurrentSound = useCallback((notes: { freq: number; delay: number }[]) => {
+    // Ни повтор, ни автозапуск нового вопроса не должны наслаиваться на ещё
+    // звучащее: снимаем отложенные ноты и обрываем запущенные (#86).
+    timeouts.clearAll();
+    stopActiveNotes();
     setIsPlayingSound(true);
     let maxDelay = 0;
     notes.forEach(({ freq, delay }) => {
       maxDelay = Math.max(maxDelay, delay);
       timeouts.set(() => {
-        playGuitarString(freq, 2.2);
+        playNote(freq, 2.2);
       }, delay);
     });
 
     timeouts.set(() => {
       setIsPlayingSound(false);
     }, maxDelay + 500);
-  }, [timeouts]);
+  }, [timeouts, stopActiveNotes, playNote]);
 
   // Новый вопрос в текущем режиме; сам генератор — в domain/earTraining.ts.
   const generateNewQuestion = useCallback(() => {
+    timeouts.clearAll();
+    stopActiveNotes();
+    setIsPlayingSound(false);
     setIsAnswered(false);
     setSelectedOption(null);
     const q = generateEarQuestion(gameMode, tuning, notation, a4);
     setQuestion(q);
     timeouts.set(() => playCurrentSound(q.notesToPlay), 150);
-  }, [gameMode, tuning, notation, a4, playCurrentSound, timeouts]);
+  }, [gameMode, tuning, notation, a4, playCurrentSound, stopActiveNotes, timeouts]);
+
+  // Уход с экрана: звучащий вопрос обязан замолчать вместе с ним (#86).
+  useEffect(
+    () => () => {
+      stopActiveNotes();
+    },
+    [stopActiveNotes],
+  );
 
   // Запуск игры при смене режима
   useEffect(() => {
@@ -122,9 +149,9 @@ export const EarTrainingScreen: React.FC<EarTrainingScreenProps> = ({
       }
       // Победный звук (пентатоника вверх)
       timeouts.set(() => {
-        playGuitarString(523.25, 0.4); // C5
-        timeouts.set(() => playGuitarString(659.25, 0.4), 80); // E5
-        timeouts.set(() => playGuitarString(783.99, 0.8), 160); // G5
+        playNote(523.25, 0.4); // C5
+        timeouts.set(() => playNote(659.25, 0.4), 80); // E5
+        timeouts.set(() => playNote(783.99, 0.8), 160); // G5
       }, 200);
     } else {
       setStreak(0);

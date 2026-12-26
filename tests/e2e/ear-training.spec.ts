@@ -73,6 +73,132 @@ test.describe('унисонные струны (#77)', () => {
   }
 });
 
+async function trackQuestionPlayback(page: Page) {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+  await page.goto('/#tab=ear-training');
+
+  const sources = await page.evaluateHandle(() => {
+    const starts = { count: 0 };
+    const originalStart = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (this: AudioBufferSourceNode, ...args: Parameters<typeof originalStart>) {
+      originalStart.apply(this, args);
+      starts.count++;
+    };
+    return starts;
+  });
+  await page.clock.runFor(1_000);
+  expect(await sources.evaluate(starts => starts.count)).toBe(1);
+  return () => sources.evaluate(starts => starts.count);
+}
+
+test('при быстрой смене режима звучит только последний вопрос (#86)', async ({ page }) => {
+  const countStarts = await trackQuestionPlayback(page);
+
+  await page.getByTestId('et-mode-quality').click();
+  await page.clock.runFor(50);
+  await page.getByTestId('et-mode-string').click();
+  await page.clock.runFor(1_000);
+
+  await expect(page.getByText('Какая струна прозвучала?')).toBeVisible();
+  expect(await countStarts()).toBe(2);
+  await expect(page.getByTestId('et-play')).toBeEnabled();
+});
+
+test('при замене вопроса отменяет остаток арпеджио и сбрасывает индикатор (#86)', async ({ page }, testInfo) => {
+  const countStarts = await trackQuestionPlayback(page);
+  const play = page.getByTestId('et-play');
+
+  await page.getByTestId('et-mode-quality').click();
+  await page.clock.runFor(160);
+  expect(await countStarts()).toBe(2);
+  await expect(play).toBeDisabled();
+
+  await page.getByTestId('et-mode-string').click();
+  await expect(play).toBeEnabled();
+  await page.clock.runFor(160);
+  await expect(play).toBeDisabled();
+  await page.clock.runFor(1_000);
+  expect(await countStarts()).toBe(3);
+  await expect(play).toBeEnabled();
+
+  await page.getByTestId('et-mode-quality').click();
+  const prefix = testInfo.project.use.isMobile ? 'nav-mobile' : 'nav-desktop';
+  await page.getByTestId(`${prefix}-tuner`).click();
+  await page.clock.runFor(1_000);
+  expect(await countStarts()).toBe(3);
+});
+
+/**
+ * Счётчики жизни источников звука: старт, досрочная остановка и фактическое
+ * окончание (#86). Часы стоят, поэтому звучат только реально запущенные ноты.
+ */
+async function trackSourceStops(page: Page) {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+  await page.goto('/#tab=ear-training');
+
+  const stats = await page.evaluateHandle(() => {
+    const s = { started: 0, stopped: 0, ended: 0 };
+    const originalStart = AudioBufferSourceNode.prototype.start;
+    const originalStop = AudioBufferSourceNode.prototype.stop;
+    AudioBufferSourceNode.prototype.start = function (this: AudioBufferSourceNode, ...args: Parameters<typeof originalStart>) {
+      s.started++;
+      this.addEventListener('ended', () => {
+        s.ended++;
+      });
+      originalStart.apply(this, args);
+    };
+    AudioBufferSourceNode.prototype.stop = function (this: AudioBufferSourceNode, ...args: Parameters<typeof originalStop>) {
+      s.stopped++;
+      originalStop.apply(this, args);
+    };
+    return s;
+  });
+  return () => stats.evaluate((s) => ({ ...s }));
+}
+
+test('смена вопроса обрывает уже звучащие ноты предыдущего (#86)', async ({ page }) => {
+  const stats = await trackSourceStops(page);
+  await page.clock.runFor(1_000);
+  expect((await stats()).started).toBe(1);
+
+  await page.getByTestId('et-mode-quality').click();
+  await page.clock.runFor(160);
+  expect((await stats()).started).toBe(2);
+
+  // Замечание ревью: снятия одних таймеров мало — запущенный источник обязан
+  // замолчать к старту звука нового вопроса, а не доспевать поверх него.
+  await page.getByTestId('et-mode-string').click();
+  await page.clock.runFor(160);
+  const after = await stats();
+  expect(after.started).toBe(3);
+  expect(after.stopped).toBe(2);
+  // Остановка с коротким затуханием — «ended» приходит и в реальном времени.
+  await expect.poll(async () => (await stats()).ended).toBe(2);
+});
+
+test('повтор звука не наслаивается на ещё звучащий (#86)', async ({ page }) => {
+  const stats = await trackSourceStops(page);
+  await page.getByTestId('et-mode-quality').click();
+  await page.clock.runFor(1_600);
+  const arpeggio = (await stats()).started;
+  expect(arpeggio).toBeGreaterThanOrEqual(3);
+  const play = page.getByTestId('et-play');
+  await expect(play).toBeEnabled();
+
+  // Кнопка активируется, когда арпеджио ещё звучит: повтор обязан оборвать
+  // предыдущие ноты, иначе две мелодии накладываются (#86).
+  await play.click();
+  await page.clock.runFor(1_600);
+  const after = await stats();
+  expect(after.started).toBe(arpeggio * 2);
+  expect(after.stopped).toBe(arpeggio);
+
+  await page.clock.runFor(5_000);
+  expect((await stats()).started).toBe(arpeggio * 2);
+});
+
 test.describe('тренажёр слуха', () => {
   test.beforeEach(async ({ page }, testInfo) => {
     await page.goto('/');

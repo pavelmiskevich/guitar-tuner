@@ -354,7 +354,7 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
   // перерисовывались бы вместе с экраном (#14).
   const playReferenceTone = useCallback((str: StringSpec, brief = false) => {
     const f = midiToFrequency(str.open.midi, a4);
-    const suppressMs = brief
+    const { suppressMs } = brief
       ? playGuitarString(f, 0.85, 0.55, 200)
       : playGuitarString(f, 2.8);
     setIsPlayingSample(true);

@@ -194,6 +194,16 @@ export class AudioEngine {
   }
 
   /**
+   * Сократить подавление: нота оборвана досрочно (см. playGuitarString().stop),
+   * и держать анализ выключенным на полный хвост исходной ноты незачем (#86).
+   * Само по себе подавление не включает и не продлевает.
+   */
+  public suppressCut(ms: number): void {
+    if (!Number.isFinite(ms)) return;
+    this.suppressUntil = Math.min(this.suppressUntil, performance.now() + ms);
+  }
+
+  /**
    * Где искать основной тон. Задаётся по текущему строю (см. pitchSearchRange):
    * постоянная граница 40 Гц отрезала B0 пятиструнного баса и спущенную E1.
    */
