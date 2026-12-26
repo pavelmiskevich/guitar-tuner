@@ -7,6 +7,8 @@
  * кадру, что струна настроена, нельзя — нужны сглаживание и удержание.
  */
 
+import { calculateCents } from './notes';
+
 /** Сколько струна должна непрерывно пробыть в допуске, чтобы считаться настроенной. */
 export const IN_TUNE_HOLD_MS = 250;
 
@@ -24,6 +26,19 @@ const ATTACK_AGREE_CENTS = 80;
 
 /** В авторежиме краткий резонанс другой струны может длиться 2–3 кадра. */
 const AUTO_CONFIRM_MS = 90;
+
+/** Минимум согласованных кадров для подтверждения новой струны в авторежиме. */
+const AUTO_CONFIRM_MIN_FRAMES = 3;
+
+/** Минимальный сдвиг медианы от сглаженного значения, при котором ускоряется выход из завышенной атаки. */
+const SETTLE_JUMP_CENTS = 5;
+
+/** Максимальное расхождение текущего кадра с медианой, чтобы считать тон устоявшимся. */
+const SETTLE_AGREE_CENTS = 2;
+
+function centsDiff(a: number, b: number): number {
+  return Math.abs(calculateCents(a, b));
+}
 
 /** Коэффициент плавного сглаживания частоты поверх медианы (меньше — спокойнее стрелка). */
 const SMOOTH_ALPHA = 0.45;
@@ -79,7 +94,7 @@ export class MedianSmoother {
  */
 export class TunerPitchFilter {
   private readonly median: MedianSmoother;
-  private pending: number | null = null;
+  private pending: { t: number; f: number }[] = [];
   private pendingSince = 0;
   private beforePause: number | null = null;
   private smoothed: number | null = null;
@@ -93,38 +108,56 @@ export class TunerPitchFilter {
   push(frequency: number, now: number, autoDetect = false): number | null {
     if (now - this.lastAt > MAX_FRAME_GAP_MS) {
       // Сохраняем только ориентир для распознавания повторного щипка.
-      // В сглаживание нового звука прошлые измерения не попадают.
-      this.beforePause = this.smoothed;
+      // В сглаживание нового звука прошлые измерения не попадают, а одиночный
+      // неподтверждённый кадр между двумя паузами не затирает прежний ориентир.
+      if (this.smoothed !== null) this.beforePause = this.smoothed;
       this.smoothed = null;
-      this.pending = null;
+      this.pending = [];
+      this.pendingSince = 0;
     }
     this.lastAt = now;
 
     const reference = this.smoothed ?? this.beforePause;
     const confirmChange = autoDetect && (reference === null ||
-      Math.abs(1200 * Math.log2(frequency / reference)) > SMOOTH_SNAP_CENTS);
+      centsDiff(frequency, reference) > SMOOTH_SNAP_CENTS);
     if (this.smoothed === null || confirmChange) {
-      if (this.pending === null || Math.abs(1200 * Math.log2(frequency / this.pending)) > ATTACK_AGREE_CENTS) {
-        this.pending = frequency;
+      const first = this.pending[0];
+      const prev = this.pending[this.pending.length - 1];
+      const restart =
+        first === undefined ||
+        centsDiff(frequency, first.f) > ATTACK_AGREE_CENTS ||
+        (confirmChange && now - prev.t > AUTO_CONFIRM_MS);
+      if (restart) {
+        this.pending = [{ t: now, f: frequency }];
         this.pendingSince = now;
         return null;
       }
-      if (confirmChange && now - this.pendingSince < AUTO_CONFIRM_MS) return null;
+      this.pending.push({ t: now, f: frequency });
+      if (
+        confirmChange &&
+        (now - this.pendingSince < AUTO_CONFIRM_MS || this.pending.length < AUTO_CONFIRM_MIN_FRAMES)
+      ) {
+        return null;
+      }
       // Подтвердили переход. Старая струна не должна влиять на новую медиану.
       this.median.reset();
-      this.median.push(this.pending, now - 1);
-      const med = this.median.push(frequency, now);
-      this.pending = null;
+      let med = frequency;
+      for (const frame of this.pending) {
+        med = this.median.push(frame.f, frame.t);
+      }
+      this.pending = [];
+      this.pendingSince = 0;
       this.smoothed = med;
       return med;
     }
 
-    this.pending = null;
+    this.pending = [];
+    this.pendingSince = 0;
     const med = this.median.push(frequency, now);
-    const jumpCents = Math.abs(1200 * Math.log2(med / this.smoothed));
+    const jumpCents = centsDiff(med, this.smoothed);
     // После завышенной атаки медиана уже пришла к новому тону и согласна
     // с текущим кадром. Не тянем за ней ещё и старую частоту сглаживания.
-    const settled = jumpCents > 5 && Math.abs(1200 * Math.log2(frequency / med)) <= 2;
+    const settled = jumpCents > SETTLE_JUMP_CENTS && centsDiff(frequency, med) <= SETTLE_AGREE_CENTS;
     if (jumpCents > SMOOTH_SNAP_CENTS || settled) {
       this.smoothed = med;
     } else {
@@ -136,7 +169,8 @@ export class TunerPitchFilter {
 
   reset(): void {
     this.median.reset();
-    this.pending = null;
+    this.pending = [];
+    this.pendingSince = 0;
     this.beforePause = null;
     this.smoothed = null;
     this.lastAt = -Infinity;
@@ -247,7 +281,7 @@ export class SteadyPitchGate {
     if (now - this.window[0].t < this.holdMs) return null;
 
     const sorted = this.window.map(e => e.f).sort((a, b) => a - b);
-    const spread = 1200 * Math.log2(sorted[sorted.length - 1] / sorted[0]);
+    const spread = calculateCents(sorted[sorted.length - 1], sorted[0]);
     if (spread > this.toleranceCents) return null;
     return sorted[Math.floor((sorted.length - 1) / 2)];
   }

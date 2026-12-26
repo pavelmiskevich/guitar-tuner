@@ -233,6 +233,62 @@ test.describe('тюнер', () => {
     await expect(page.getByTestId('tuner-target')).toContainText('246.9 Гц', { timeout: 8_000 });
   });
 
+  test('при щипке A2 и D3 краткий призвук G3/B3 не переключает цель, а смена струны и сброс микрофона работают (#171)', async ({ page }) => {
+    await startMic(page);
+    const target = page.getByTestId('tuner-target');
+    const action = page.getByTestId('tuner-action');
+
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="tuner-target"]');
+      if (!el) throw new Error('Не найден [data-testid="tuner-target"]');
+      const log: string[] = [];
+      const observer = new MutationObserver(() => {
+        const text = el.textContent?.trim() ?? '';
+        if (text && text !== '—') log.push(text);
+      });
+      observer.observe(el, { childList: true, characterData: true, subtree: true });
+      const w = window as unknown as { __targetLog?: string[]; __targetObserver?: MutationObserver };
+      w.__targetLog = log;
+      w.__targetObserver = observer;
+    });
+
+    for (const [label, root, spur, expectedTarget, spurTarget] of [
+      ['A2', 110, 196, '110.0 Гц', '196.0 Гц'],
+      ['D3', 146.832, 196, '146.8 Гц', '196.0 Гц'],
+      ['D3', 146.832, 246.942, '146.8 Гц', '246.9 Гц'],
+    ] as const) {
+      await page.evaluate(() => window.__fakeMic.silence());
+      await expect(action).toContainText('Сыграйте струну', { timeout: 5_000 });
+      await page.evaluate(([r, s]) => {
+        const w = window as unknown as { __targetLog?: string[] };
+        w.__targetLog!.length = 0;
+        window.__fakeMic.setFrequency(s);
+        window.setTimeout(() => window.__fakeMic.setFrequency(r), 45);
+      }, [root, spur]);
+
+      await expect(action).toContainText('В СТРОЕ', { timeout: 8_000 });
+      await expect(target).toHaveText(expectedTarget, { timeout: 8_000 });
+      const seen = await page.evaluate(() => (window as unknown as { __targetLog?: string[] }).__targetLog ?? []);
+      expect(seen, `${label}: призвук ${spurTarget} не должен мелькать`).not.toContain(spurTarget);
+    }
+
+    // Устойчивый переход на G3 и B3 по-прежнему распознаётся.
+    await page.evaluate(() => window.__fakeMic.setFrequency(196));
+    await expect(target).toHaveText('196.0 Гц', { timeout: 8_000 });
+    await page.evaluate(() => window.__fakeMic.setFrequency(246.942));
+    await expect(target).toHaveText('246.9 Гц', { timeout: 8_000 });
+
+    // Выключение и повторное включение микрофона сбрасывают фильтр и удержание.
+    await page.getByTitle('Остановить микрофон').click();
+    await expect(page.getByTestId('mic-toggle')).toContainText('Включить микрофон');
+    await startMic(page);
+    await page.evaluate((f) => window.__fakeMic.setFrequency(f), noteFrequency('E2'));
+    await expect(target).toHaveText('82.4 Гц', { timeout: 8_000 });
+    await expect(action).toContainText('В СТРОЕ', { timeout: 8_000 });
+
+    await page.evaluate(() => (window as unknown as { __targetObserver?: MutationObserver }).__targetObserver?.disconnect());
+  });
+
   test('выбор струны выключает автоопределение и не даёт 6-й перескочить на 1-ю (#116)', async ({ page }) => {
     const autoDetect = page.getByTestId('auto-detect');
     await expect(autoDetect).toBeChecked();
