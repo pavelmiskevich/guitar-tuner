@@ -64,6 +64,8 @@ export function chordProgress(statuses: StringTuningStatus[]): ChordProgress {
   return { measurable, tuned, unmeasured, complete: measurable > 0 && tuned === measurable };
 }
 
+export const ARPEGGIO_WINDOW_CENTS = 140;
+
 /**
  * Оценка ноты при понотном переборе (Режим A: Арпеджио)
  */
@@ -88,7 +90,7 @@ export function evaluateArpeggioNote(
     const targetFreq = midiToFrequency(pitch.midi, a4);
     const cents = calculateCents(measuredFreq, targetFreq);
 
-    if (Math.abs(cents) < 140 && Math.abs(cents) < Math.abs(minDiffCents)) {
+    if (Math.abs(cents) < ARPEGGIO_WINDOW_CENTS && Math.abs(cents) < Math.abs(minDiffCents)) {
       minDiffCents = cents;
       bestMatchIndex = idx;
     }
