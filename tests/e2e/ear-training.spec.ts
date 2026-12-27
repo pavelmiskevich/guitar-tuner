@@ -63,9 +63,11 @@ test.describe('унисонные струны (#77)', () => {
       });
 
       test('засчитывает унисон, сыгранный в микрофон', async ({ page }) => {
+        // Задаём B3 до открытия потока. Иначе микрофон успевает ответить
+        // нотой E2 по умолчанию, которая есть в обоих строях.
+        await page.evaluate((freq) => window.__fakeMic.setFrequency(freq), noteFrequency('B3'));
         await page.getByTestId('et-input-guitar').click();
         await expect(page.getByTestId('et-guitar-hint')).toBeVisible();
-        await page.evaluate((freq) => window.__fakeMic.setFrequency(freq), noteFrequency('B3'));
         await expect(page.getByTestId('et-score')).toContainText('1 / 1', { timeout: 12_000 });
         await expect(page.getByTestId('et-streak')).toContainText('1');
       });
