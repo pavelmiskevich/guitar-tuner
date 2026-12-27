@@ -8,6 +8,9 @@
     "types": ["node", "vite/client"],
     "skipLibCheck": true,
 
+    /* Тест интеграции экрана тюнера рендерит React-компоненты в jsdom. */
+    "jsx": "react-jsx",
+
     /* Bundler mode */
     "module": "esnext",
     "moduleResolution": "bundler",
