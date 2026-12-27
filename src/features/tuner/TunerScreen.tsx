@@ -512,7 +512,7 @@ export const TunerScreen: React.FC<TunerScreenProps> = ({
       </div>
 
       {/* Верхний блок микрофона: крупная кнопка ДО включения, компактная плашка ПОСЛЕ включения */}
-      <MicBar mic={mic} testIds={{ start: 'mic-toggle', status: 'mic-status' }}>
+      <MicBar mic={mic} testIds={{ start: 'mic-toggle', status: 'mic-status', stop: 'mic-stop' }}>
         {/* Компактный VU-индикатор входного уровня */}
         <div aria-hidden="true" className="tun-vu">
           <div className="tun-vu-track">

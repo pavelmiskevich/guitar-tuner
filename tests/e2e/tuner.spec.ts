@@ -279,11 +279,10 @@ test.describe('тюнер', () => {
     await expect(target).toHaveText('246.9 Гц', { timeout: 8_000 });
     await expect(action).toContainText('В СТРОЕ ✓', { timeout: 8_000 });
 
-    // Выключение и быстрое повторное включение микрофона на той же струне B3
-    // (пауза меньше MAX_FRAME_GAP_MS = 250 мс) сбрасывают фильтр и удержание,
-    // поэтому «В СТРОЕ ✓» не появляется преждевременно без нового удержания.
+    // После перезапуска на той же B3 ждём новое удержание. Длительность
+    // перезапуска зависит от браузера, короткую паузу проверяет tunerMicRestart.test.tsx.
     const stoppedAction = await page.evaluate(async () => {
-      const stopBtn = document.querySelector<HTMLButtonElement>('button[title="Остановить микрофон"]');
+      const stopBtn = document.querySelector<HTMLButtonElement>('[data-testid="mic-stop"]');
       if (!stopBtn) throw new Error('Не найдена кнопка остановки микрофона');
       stopBtn.click();
 
@@ -357,7 +356,7 @@ test.describe('тюнер', () => {
     // После выключения и прогрева нового AnalyserNode на тишине короткий 70 мс импульс
     // прежней B3 (2 кадра при шаге ~33 мс, размах < AUTO_CONFIRM_MS = 90 мс) не должен
     // проскочить как знакомая струна перед E2.
-    await page.getByTitle('Остановить микрофон').click();
+    await page.getByTestId('mic-stop').click();
     await expect(page.getByTestId('mic-toggle')).toContainText('Включить микрофон');
     await expect(page.getByTestId('tuner-measured')).toHaveText('—');
 
@@ -642,7 +641,7 @@ test.describe('тюнер', () => {
 
   test('остановка микрофона отменяет отложенный автошаг (#80)', async ({ page }) => {
     await queueMasterStep(page);
-    await page.getByTitle('Остановить микрофон').click();
+    await page.getByTestId('mic-stop').click();
     await expect(page.getByTestId('mic-toggle')).toContainText('Включить микрофон');
 
     await page.clock.runFor(2_500);
@@ -862,7 +861,7 @@ test.describe('спектр гармоник без кадров (#128)', () => 
 
   test('выключение микрофона гасит столбики, а не замораживает их на полной высоте (#128)', async ({ page }) => {
     const levels = await showSpectrumWithBars(page);
-    await page.getByTitle('Остановить микрофон').click(); // микрофон выключен: кадры встают
+    await page.getByTestId('mic-stop').click(); // микрофон выключен: кадры встают
 
     // Раньше без кадров draw() не вызывался: столбики замирали на полной
     // высоте, а data-levels хранил последние показания.
@@ -875,7 +874,7 @@ test.describe('спектр гармоник без кадров (#128)', () => 
 
   test('смена темы без кадров перекрашивает холст (#128)', async ({ page }) => {
     await showSpectrumWithBars(page);
-    await page.getByTitle('Остановить микрофон').click();
+    await page.getByTestId('mic-stop').click();
 
     // Левый нижний пиксель самого левого столбика: его заливка — из токенов
     // темы (--brand/--sig-in). Метка на элементе сторожит от подмены холста.
@@ -904,7 +903,7 @@ test.describe('спектр гармоник без кадров (#128)', () => 
 
   test('изменение размера окна без кадров обновляет геометрию холста (#128)', async ({ page }) => {
     await showSpectrumWithBars(page);
-    await page.getByTitle('Остановить микрофон').click();
+    await page.getByTestId('mic-stop').click();
 
     const width = () =>
       page.getByTestId('spectrum-canvas').evaluate((c: HTMLCanvasElement) => c.width);
